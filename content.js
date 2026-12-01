@@ -1,4 +1,4 @@
-// 블로그 붙여넣기 도우미 v0.4
+// 블로그 붙여넣기 도우미 v0.4.1
 // 네이버 스마트에디터 ONE 화면에 패널을 띄우고,
 // "[이미지 N]" 블록 형식의 글을 사진(이미지 컴포넌트) 순서대로 넣는다.
 //
@@ -129,21 +129,9 @@
   }
 
   let logHook = null;
-  const TOP_KEY = 'blogPasteHelper.topStrategy';
 
   const normalize = (s) => s.replace(/[​\s]+/g, '');
   const probeOf = (text) => normalize(text).slice(0, 8);
-
-  function titleParagraph() {
-    return document.querySelector('.se-documentTitle .se-text-paragraph, .se-documentTitle [contenteditable]');
-  }
-
-  function loadTopStrategy() {
-    try { return localStorage.getItem(TOP_KEY); } catch (_) { return null; }
-  }
-  function saveTopStrategy(name) {
-    try { localStorage.setItem(TOP_KEY, name); } catch (_) {}
-  }
 
   // 사진 N을 선택한 채 붙여넣기 → 에디터가 사진 바로 아래에 새 글 줄을 만든다 (v0.3 테스트로 확인)
   async function insertAfterImage(target, text) {
@@ -165,7 +153,7 @@
   // 맨 위(제목과 첫 사진 사이)에 넣는 방법들
   const TOP_STRATEGIES = [
     {
-      // 첫 사진 위에 이미 글 줄이 있으면 그 줄을 클릭하고 붙여넣기 (제목을 건드리지 않아 안전)
+      // 첫 사진 위에 글 줄이 있으면 그 줄을 클릭하고 붙여넣기 (제목은 건드리지 않음)
       name: '첫사진위줄',
       available: () => {
         const comps = getComponents();
@@ -179,47 +167,29 @@
         pasteText(isEmptyText(prev) ? text : '\n' + text);
       },
     },
-    {
-      // 제목 끝을 클릭하고 줄바꿈+글을 붙여넣기 (제목에 들어갈 위험이 있어 테스트로 확인 후 사용)
-      name: '제목끝',
-      available: () => titleParagraph(),
-      run: async (text, title) => {
-        pointerClick(title, 'end');
-        await sleep(250);
-        pasteText('\n' + text);
-      },
-    },
   ];
 
-  async function insertTop(text, { allowUnverified = false } = {}) {
+  async function insertTop(text) {
     const imgs = getImageComps();
     if (!imgs.length) throw new Error('에디터에서 이미지를 못 찾았어요.');
-    const verified = loadTopStrategy();
     const tried = [];
     for (const s of TOP_STRATEGIES) {
       const ctx = s.available();
       if (!ctx) continue;
-      if (s.name === '제목끝' && !allowUnverified && verified !== s.name) {
-        tried.push(`${s.name}:미확인`);
-        continue;
-      }
-      const titleBefore = titleParagraph()?.textContent || '';
       await s.run(text, ctx);
       await sleep(500);
       const comps = getComponents();
       const between = comps.slice(1, comps.indexOf(getImageComps()[0]));
       const ok = between.some((c) => isTextComp(c) && normalize(c.textContent).includes(probeOf(text)));
-      const titleChanged = (titleParagraph()?.textContent || '') !== titleBefore;
-      tried.push(`${s.name}:${ok ? '성공' : '실패'}${titleChanged ? '(제목 바뀜!)' : ''}`);
-      logHook?.(`맨 위 ${s.name} → ${ok ? '성공' : '실패'}${titleChanged ? ' / 제목이 바뀌었어요, 제목을 확인하세요' : ''}`);
-      if (ok) {
-        saveTopStrategy(s.name);
-        return s.name;
-      }
-      if (titleChanged) break;
+      tried.push(`${s.name}:${ok ? '성공' : '실패'}`);
+      logHook?.(`맨 위 ${s.name} → ${ok ? '성공' : '실패'}`);
+      if (ok) return s.name;
     }
-    throw new Error(`맨 위에 넣지 못했어요 [${tried.join(', ') || '방법 없음'}]` +
-      (tried.some((t) => t.includes('미확인')) ? ' → [맨 위 테스트]를 먼저 눌러주세요.' : ''));
+    throw new Error(
+      tried.length
+        ? `맨 위에 넣지 못했어요 [${tried.join(', ')}]`
+        : '첫 사진 위에 빈 줄이 없어요. 사진을 올리기 전에 본문에서 Enter를 한 번 누르고 둘째 줄에서 사진을 올려주세요.'
+    );
   }
 
   async function insertBlock(block) {
@@ -373,9 +343,7 @@
       await copyText(b.text);
       let msg;
       if (b.target === 0) {
-        const title = titleParagraph();
-        if (title) pointerClick(title, 'end');
-        msg = '제목 끝을 클릭해뒀어요. Enter를 누른 뒤 Ctrl+V 하세요.';
+        msg = '첫 사진 위 빈 줄을 클릭하고 Ctrl+V 하세요. (빈 줄이 없으면 사진 올리기 전에 Enter로 만들어두기)';
       } else if (anchor) {
         pointerClick(anchor.querySelector('img') || anchor);
         flash(anchor);
@@ -392,13 +360,13 @@
       logHook = (m) => log.push('  ' + m);
       let result;
       try {
-        const how = await insertTop('맨 위 테스트', { allowUnverified: true });
-        result = `✓ 맨 위 넣기 성공 (${how}) — 이제 자동 넣기에서 이 방법을 써요`;
+        const how = await insertTop('맨 위 테스트');
+        result = `✓ 맨 위 넣기 성공 (${how})`;
       } catch (e) {
         result = `✗ ${e.message}`;
       }
       logHook = null;
-      const report = `[맨 위 테스트 v0.4]\n${log.join('\n')}\n${result}\n` + diagnose();
+      const report = `[맨 위 테스트 v0.4.1]\n${log.join('\n')}\n${result}\n` + diagnose();
       await copyText(report);
       status(report.slice(0, 400) + '\n\n결과를 복사했어요. Claude한테 붙여넣어 주세요.');
     });
