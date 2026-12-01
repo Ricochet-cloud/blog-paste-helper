@@ -1,4 +1,4 @@
-// 블로그 붙여넣기 도우미 v0.1
+// 블로그 붙여넣기 도우미 v0.2
 // 네이버 스마트에디터 ONE 화면에 패널을 띄우고,
 // "[이미지 N]" 블록 형식의 글을 사진(이미지 컴포넌트) 순서대로 넣는다.
 //
@@ -98,36 +98,87 @@
     return 'paste';
   }
 
-  // 이미지 N 아래(또는 맨 위)에 쓸 빈 텍스트 줄을 찾는다
-  function findSlot(target) {
+  function totalTextLength() {
+    return getComponents().reduce((n, c) => n + c.textContent.length, 0);
+  }
+
+  function pointerClick(el) {
+    el.scrollIntoView({ block: 'center' });
+    const r = el.getBoundingClientRect();
+    const opts = {
+      bubbles: true, cancelable: true, view: window,
+      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0,
+    };
+    for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
+      const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent;
+      el.dispatchEvent(new Ctor(t, opts));
+    }
+  }
+
+  // 크롬은 KeyboardEvent 생성자의 keyCode를 무시해서 직접 덮어쓴다
+  function pressEnter(target) {
+    for (const type of ['keydown', 'keypress', 'keyup']) {
+      const ev = new KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
+      Object.defineProperty(ev, 'keyCode', { get: () => 13 });
+      Object.defineProperty(ev, 'which', { get: () => 13 });
+      target.dispatchEvent(ev);
+    }
+  }
+
+  function textCompAt(comps, i) {
+    const c = comps[i];
+    return c && isTextComp(c) ? c : null;
+  }
+
+  // 이미지 N 아래(또는 맨 위)에 쓸 텍스트 줄을 찾고, 없으면 만든다
+  async function getSlot(target) {
     const imgs = getImageComps();
     if (imgs.length === 0) throw new Error('에디터에서 이미지를 못 찾았어요. 진단 결과를 보내주세요.');
-    const comps = getComponents();
-    let neighbor;
-    if (target === 0) {
-      neighbor = comps[comps.indexOf(imgs[0]) - 1];
-    } else {
-      const anchor = imgs[target - 1];
-      if (!anchor) throw new Error(`이미지 ${target}이(가) 없어요. 에디터의 이미지 묶음은 ${imgs.length}개예요.`);
-      neighbor = comps[comps.indexOf(anchor) + 1];
+    const anchor = target === 0 ? imgs[0] : imgs[target - 1];
+    if (!anchor) throw new Error(`이미지 ${target}이(가) 없어요. 에디터의 이미지 묶음은 ${imgs.length}개예요.`);
+
+    const neighborIdx = () => getComponents().indexOf(anchor) + (target === 0 ? -1 : 1);
+    let comp = textCompAt(getComponents(), neighborIdx());
+
+    if (!comp) {
+      const countBefore = getComponents().length;
+      if (target === 0) {
+        // 제목 끝에서 Enter → 본문 첫 줄 생성 시도
+        const title = document.querySelector('.se-documentTitle .se-text-paragraph, .se-documentTitle [contenteditable]');
+        if (title) {
+          placeCaret(title, true);
+          await sleep(150);
+          pressEnter(document.activeElement || title);
+        }
+      } else {
+        // 사진을 선택한 뒤 Enter → 사진 아래 줄 생성 시도
+        pointerClick(anchor.querySelector('img') || anchor);
+        await sleep(200);
+        pressEnter(document.activeElement || anchor);
+      }
+      await sleep(400);
+      comp = textCompAt(getComponents(), neighborIdx());
+      if (!comp) {
+        const grew = getComponents().length > countBefore;
+        throw new Error(
+          `이미지 ${target} ${target === 0 ? '위' : '아래'}에 줄을 못 만들었어요` +
+            (grew ? ' (줄은 생겼는데 다른 위치예요)' : '') + '.'
+        );
+      }
     }
-    if (!neighbor || !isTextComp(neighbor)) {
-      throw new Error(`이미지 ${target} ${target === 0 ? '위' : '아래'}에 글 줄이 없어요.`);
-    }
-    const para = neighbor.querySelector('.se-text-paragraph') || neighbor.querySelector('p') || neighbor;
-    return { comp: neighbor, para, empty: isEmptyText(neighbor) };
+    const para = comp.querySelector('.se-text-paragraph') || comp.querySelector('p') || comp;
+    return { comp, para, empty: isEmptyText(comp) };
   }
 
   async function insertBlock(block) {
-    const slot = findSlot(block.target);
-    const before = slot.comp.textContent.length;
+    const slot = await getSlot(block.target);
+    const before = totalTextLength();
     // 빈 줄이면 그 자리에, 이미 글이 있으면 그 앞에 넣는다
     placeCaret(slot.para, slot.empty);
     await sleep(150);
     const how = pasteText(slot.empty ? block.text : block.text + '\n');
     await sleep(300);
-    const after = getComponents().map((c) => c.textContent.length).reduce((a, b) => a + b, 0);
-    return { how, changed: after !== before };
+    return { how, changed: totalTextLength() !== before };
   }
 
   // ---------- 클립보드 ----------
@@ -208,6 +259,7 @@
           </div>
           <div class="row">
             <button id="check">블록 확인</button>
+            <button id="test">줄 만들기 테스트</button>
             <button id="diag">진단 복사</button>
           </div>
           <div class="st" id="st">글 블록을 붙여넣고 [블록 확인]부터 눌러보세요.</div>
@@ -272,12 +324,34 @@
       const imgs = getImageComps();
       const anchor = b.target === 0 ? imgs[0] : imgs[b.target - 1];
       await copyText(b.text);
-      if (anchor) flash(anchor);
+      let ready = false;
+      try {
+        const slot = await getSlot(b.target);
+        placeCaret(slot.para, slot.empty);
+        ready = true;
+      } catch (_) {
+        if (anchor) flash(anchor);
+      }
       status(
         `(${semiIdx + 1}/${blocks.length}) 복사됨\n` +
-          `주황 테두리 사진 ${b.target === 0 ? '위' : '아래'}를 클릭하고 Ctrl+V 하세요.`
+          (ready
+            ? '커서를 놓아뒀어요. 바로 Ctrl+V 하세요.'
+            : `주황 테두리 사진을 클릭하고 Enter로 아래 줄을 만든 뒤 Ctrl+V 하세요.`)
       );
       semiIdx++;
+    });
+
+    $('test').addEventListener('click', async () => {
+      let result;
+      try {
+        const slot = await getSlot(1);
+        result = `✓ 이미지 1 아래 줄 확보 (빈 줄: ${slot.empty})`;
+      } catch (e) {
+        result = `✗ ${e.message}`;
+      }
+      const report = `[줄 만들기 테스트] ${result}\n` + diagnose();
+      await copyText(report);
+      status(report.slice(0, 400) + '\n\n결과를 복사했어요. Claude한테 붙여넣어 주세요.');
     });
 
     $('diag').addEventListener('click', async () => {
