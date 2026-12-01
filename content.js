@@ -1,4 +1,4 @@
-// 블로그 붙여넣기 도우미 v0.4.1
+// 블로그 붙여넣기 도우미 v0.5
 // 네이버 스마트에디터 ONE 화면에 패널을 띄우고,
 // "[이미지 N]" 블록 형식의 글을 사진(이미지 컴포넌트) 순서대로 넣는다.
 //
@@ -252,107 +252,225 @@
     const root = host.attachShadow({ mode: 'open' });
     root.innerHTML = `
       <style>
-        .box{width:320px;background:#fffdf7;border:1px solid #c9b99a;border-radius:10px;
-             box-shadow:0 4px 16px rgba(0,0,0,.18);font:13px/1.5 sans-serif;color:#222}
-        .hd{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;
-            background:#5c4630;color:#fff;border-radius:10px 10px 0 0;cursor:pointer}
-        .bd{padding:10px 12px}
-        textarea{width:100%;height:150px;box-sizing:border-box;font:12px monospace;
-                 border:1px solid #c9b99a;border-radius:6px;padding:6px;resize:vertical}
-        .row{display:flex;gap:6px;margin-top:8px;flex-wrap:wrap}
-        button{flex:1;padding:6px 4px;border:1px solid #5c4630;background:#fff;border-radius:6px;
-               cursor:pointer;font-size:12px}
-        button.main{background:#5c4630;color:#fff}
-        .st{margin-top:8px;white-space:pre-wrap;font-size:12px;max-height:140px;overflow:auto;color:#444}
+        *{box-sizing:border-box}
+        .box{width:330px;background:#fffdf7;border:1px solid #c9b99a;border-radius:12px;
+             box-shadow:0 6px 20px rgba(0,0,0,.2);font:13px/1.5 sans-serif;color:#222;overflow:hidden}
+        .hd{display:flex;justify-content:space-between;align-items:center;padding:8px 12px;background:#5c4630;color:#fff}
+        .hd b{font-size:14px}
+        .icon{background:none;border:1px solid rgba(255,255,255,.5);color:#fff;border-radius:50%;
+              width:24px;height:24px;margin-left:6px;cursor:pointer;font-size:12px;padding:0}
+        .help{background:#f3ead9;padding:10px 12px;font-size:12px;border-bottom:1px solid #e3d6bd}
+        .help ol{margin:0;padding-left:18px}
+        .bd{padding:12px}
+        .step{font-weight:bold;margin-bottom:4px;color:#5c4630}
+        textarea{width:100%;height:120px;font:12px monospace;border:2px dashed #c9b99a;border-radius:8px;
+                 padding:8px;resize:vertical;background:#fff}
+        textarea:focus{outline:none;border-style:solid;border-color:#5c4630}
+        textarea::placeholder{color:#b5a98f;font:13px sans-serif}
+        .check{margin:6px 0 10px;padding:6px 8px;border-radius:6px;background:#f5f1e8;font-size:12px;white-space:pre-wrap}
+        .check.ok{background:#e8f3e4;color:#2f5d2a}
+        .check.warn{background:#fdf0e0;color:#8a4b0f}
+        button.main{width:100%;padding:10px;border:none;border-radius:8px;background:#5c4630;color:#fff;
+                    font-size:14px;font-weight:bold;cursor:pointer}
+        button.main:disabled{background:#cfc5b4;cursor:default}
+        .result{margin-top:8px;font-size:12px;white-space:pre-wrap}
+        .semi{margin-top:10px;padding:10px;border:1px solid #e8590c;border-radius:8px;background:#fff6ef}
+        .semi button{width:100%;margin-top:6px;padding:8px;border:1px solid #e8590c;background:#fff;
+                     border-radius:6px;cursor:pointer;font-weight:bold;color:#c24a08}
+        details{margin-top:12px;font-size:12px;color:#777}
+        summary{cursor:pointer}
+        .tools{display:flex;gap:6px;margin-top:6px}
+        .tools button{flex:1;padding:5px;border:1px solid #c9b99a;background:#fff;border-radius:6px;cursor:pointer;font-size:11px}
+        .fab{padding:10px 14px;background:#5c4630;color:#fff;border-radius:22px;cursor:pointer;
+             box-shadow:0 4px 12px rgba(0,0,0,.25);font:bold 13px sans-serif}
         .hidden{display:none}
       </style>
-      <div class="box">
-        <div class="hd"><b>붙여넣기 도우미</b><span id="tg">접기</span></div>
-        <div class="bd" id="bd">
-          <textarea id="in" placeholder="[맨 위]&#10;들어가며 문단…&#10;&#10;[이미지 1]&#10;사진 1 아래 글…"></textarea>
-          <div class="row">
-            <button class="main" id="auto">자동 넣기</button>
-            <button id="next">반자동: 다음 블록</button>
+      <div class="fab hidden" id="fab">📝 붙여넣기 도우미</div>
+      <div class="box" id="box">
+        <div class="hd">
+          <b>📝 붙여넣기 도우미</b>
+          <span><button class="icon" id="helpBtn" title="사용법">?</button><button class="icon" id="minBtn" title="접기">—</button></span>
+        </div>
+        <div class="help hidden" id="help">
+          <ol>
+            <li>본문에서 Enter 한 번 → 둘째 줄에서 사진을 <b>전부</b> 올려요</li>
+            <li>Claude가 준 초안을 아래 칸에 붙여넣어요</li>
+            <li><b>글 넣기</b>를 누르면 사진마다 아래에 글이 들어가요</li>
+          </ol>
+        </div>
+        <div class="bd">
+          <div class="step">① Claude 초안 붙여넣기</div>
+          <textarea id="in" placeholder="여기를 클릭하고 Ctrl+V"></textarea>
+          <div class="check" id="check">초안을 붙여넣으면 여기서 바로 확인해줘요.</div>
+          <button class="main" id="auto" disabled>② 글 넣기</button>
+          <div class="result" id="result"></div>
+          <div class="semi hidden" id="semi">
+            <div id="semiMsg"></div>
+            <button id="next">다음 블록 준비하기</button>
           </div>
-          <div class="row">
-            <button id="check">블록 확인</button>
-            <button id="test">맨 위 테스트</button>
-            <button id="diag">진단 복사</button>
-          </div>
-          <div class="st" id="st">글 블록을 붙여넣고 [블록 확인]부터 눌러보세요.</div>
+          <details>
+            <summary>문제 해결</summary>
+            <div class="tools">
+              <button id="clear">입력 비우기</button>
+              <button id="test">맨 위 테스트</button>
+              <button id="diag">진단 복사</button>
+            </div>
+          </details>
         </div>
       </div>`;
     document.body.appendChild(host);
 
     const $ = (id) => root.getElementById(id);
-    const status = (msg) => ($('st').textContent = msg);
-    let semiIdx = 0;
+    const input = $('in');
+    let pending = [];
+    let doneText = null;
 
     // 에디터가 패널 입력 키를 가로채지 않도록
     for (const t of ['keydown', 'keyup', 'keypress', 'paste', 'input']) {
-      $('in').addEventListener(t, (e) => e.stopPropagation());
+      input.addEventListener(t, (e) => e.stopPropagation());
     }
-    $('in').addEventListener('input', () => (semiIdx = 0));
 
-    $('tg').parentElement.addEventListener('click', () => {
-      const bd = $('bd');
-      bd.classList.toggle('hidden');
-      $('tg').textContent = bd.classList.contains('hidden') ? '펼치기' : '접기';
+    // 접기 / 펼치기 (상태 기억)
+    const setMin = (min) => {
+      $('box').classList.toggle('hidden', min);
+      $('fab').classList.toggle('hidden', !min);
+      try { localStorage.setItem('blogPasteHelper.min', min ? '1' : ''); } catch (_) {}
+    };
+    $('minBtn').addEventListener('click', () => setMin(true));
+    $('fab').addEventListener('click', () => setMin(false));
+    $('helpBtn').addEventListener('click', () => {
+      $('help').classList.toggle('hidden');
+      try { localStorage.setItem('blogPasteHelper.seenHelp', '1'); } catch (_) {}
     });
+    try {
+      if (localStorage.getItem('blogPasteHelper.min')) setMin(true);
+      if (!localStorage.getItem('blogPasteHelper.seenHelp')) $('help').classList.remove('hidden'); // 처음엔 사용법을 펼쳐서 보여줌
+    } catch (_) {}
 
-    $('check').addEventListener('click', () => {
-      const blocks = parseBlocks($('in').value);
-      const imgs = getImageComps().length;
+    const labelOf = (b) => (b.target === 0 ? '맨 위' : `사진 ${b.target} 아래`);
+
+    // 입력과 에디터 상태를 실시간으로 확인
+    function refresh() {
+      const raw = input.value;
+      const blocks = parseBlocks(raw);
+      const imgs = getImageComps();
+      const check = $('check');
+      const btn = $('auto');
+      check.className = 'check';
+
+      if (!raw.trim()) {
+        check.textContent = '초안을 붙여넣으면 여기서 바로 확인해줘요.';
+        btn.disabled = true;
+        btn.textContent = '② 글 넣기';
+        return;
+      }
+      if (!blocks.length) {
+        check.className = 'check warn';
+        check.textContent = '⚠ [이미지 1] 같은 표시가 없어요. Claude가 준 초안을 그대로 붙여넣어 주세요.';
+        btn.disabled = true;
+        return;
+      }
+
+      const warns = [];
       const maxT = Math.max(0, ...blocks.map((b) => b.target));
-      status(
-        `블록 ${blocks.length}개 / 에디터 이미지 묶음 ${imgs}개\n` +
-          blocks.map((b) => `· ${b.target === 0 ? '맨 위' : '이미지 ' + b.target}: ${b.text.slice(0, 20)}…`).join('\n') +
-          (maxT > imgs ? `\n⚠ 이미지 ${maxT}까지 필요한데 에디터엔 ${imgs}개뿐이에요.` : '')
-      );
+      if (!imgs.length) warns.push('에디터에 사진이 없어요. 사진을 먼저 올려주세요.');
+      else if (maxT > imgs.length) warns.push(`사진 ${maxT}장이 필요한데 ${imgs.length}장만 올라가 있어요.`);
+      if (blocks.some((b) => b.target === 0) && imgs.length) {
+        const comps = getComponents();
+        const prev = comps[comps.indexOf(imgs[0]) - 1];
+        if (!prev || !isTextComp(prev)) warns.push('첫 사진 위에 빈 줄이 없어서 [맨 위] 글은 직접 넣어야 해요.');
+      }
+
+      check.className = warns.length ? 'check warn' : 'check ok';
+      check.textContent =
+        `글 블록 ${blocks.length}개 · 에디터 사진 ${imgs.length}장` +
+        (warns.length ? '\n⚠ ' + warns.join('\n⚠ ') : '\n✓ 준비 완료');
+
+      if (doneText === raw) {
+        btn.disabled = true;
+        btn.textContent = '✓ 넣기 완료';
+      } else {
+        btn.disabled = !imgs.length;
+        btn.textContent = '② 글 넣기';
+      }
+    }
+    input.addEventListener('input', () => {
+      pending = [];
+      $('semi').classList.add('hidden');
+      $('result').textContent = '';
+      refresh();
     });
+    setInterval(refresh, 2000); // 사진을 더 올리는 중이어도 따라가도록
+
+    function showSemi() {
+      if (!pending.length) {
+        $('semi').classList.add('hidden');
+        return;
+      }
+      $('semi').classList.remove('hidden');
+      $('semiMsg').textContent = `안 들어간 글 ${pending.length}개는 하나씩 넣어요. 아래 버튼을 누르면 글을 복사하고 자리를 알려줘요.`;
+      $('next').textContent = '다음 블록 준비하기';
+    }
 
     $('auto').addEventListener('click', async () => {
-      const blocks = parseBlocks($('in').value).sort((a, b) => b.target - a.target);
-      if (!blocks.length) return status('블록이 없어요. [이미지 N] 형식인지 확인해 주세요.');
-      const log = [];
-      for (const b of blocks) {
-        const label = b.target === 0 ? '맨 위' : `이미지 ${b.target}`;
+      const raw = input.value;
+      const blocks = parseBlocks(raw).sort((a, b) => b.target - a.target);
+      if (!blocks.length) return;
+      const btn = $('auto');
+      btn.disabled = true;
+      const lines = [];
+      const failed = [];
+      for (let i = 0; i < blocks.length; i++) {
+        const b = blocks[i];
+        btn.textContent = `넣는 중… (${i + 1}/${blocks.length})`;
         try {
-          const r = await insertBlock(b);
-          log.push(`${r.changed ? '✓' : '?'} ${label} (${r.how})`);
+          await insertBlock(b);
+          lines.push(`✓ ${labelOf(b)}`);
         } catch (e) {
-          log.push(`✗ ${label}: ${e.message}`);
+          lines.push(`✗ ${labelOf(b)} — ${e.message}`);
+          failed.push(b);
         }
-        status(log.join('\n'));
         await sleep(300);
       }
-      log.push('\n안 들어간 블록은 [반자동]으로 넣어주세요.');
-      status(log.join('\n'));
+      doneText = raw;
+      pending = failed.sort((a, b) => a.target - b.target);
+      lines.reverse();
+      $('result').textContent =
+        (failed.length ? `${blocks.length - failed.length}개 넣음, ${failed.length}개 남음\n` : '🎉 전부 넣었어요! 서식 표시([인용구] 등)만 정리하고 발행하세요.\n') +
+        lines.join('\n');
+      showSemi();
+      refresh();
     });
 
     $('next').addEventListener('click', async () => {
-      const blocks = parseBlocks($('in').value).sort((a, b) => a.target - b.target);
-      if (!blocks.length) return status('블록이 없어요.');
-      if (semiIdx >= blocks.length) {
-        semiIdx = 0;
-        return status('끝! 다시 누르면 처음부터예요.');
-      }
-      const b = blocks[semiIdx];
+      if (!pending.length) return showSemi();
+      const b = pending.shift();
       const imgs = getImageComps();
-      const anchor = b.target === 0 ? imgs[0] : imgs[b.target - 1];
       await copyText(b.text);
       let msg;
       if (b.target === 0) {
-        msg = '첫 사진 위 빈 줄을 클릭하고 Ctrl+V 하세요. (빈 줄이 없으면 사진 올리기 전에 Enter로 만들어두기)';
-      } else if (anchor) {
+        if (imgs[0]) flash(imgs[0]);
+        msg = `📋 [맨 위] 글을 복사했어요.\n주황 테두리 첫 사진 위 줄을 클릭하고 Ctrl+V 하세요.`;
+      } else if (imgs[b.target - 1]) {
+        const anchor = imgs[b.target - 1];
         pointerClick(anchor.querySelector('img') || anchor);
         flash(anchor);
-        msg = '주황 테두리 사진을 선택해뒀어요. 바로 Ctrl+V 하세요.';
+        msg = `📋 [사진 ${b.target} 아래] 글을 복사했어요.\n사진을 선택해뒀으니 바로 Ctrl+V 하세요.`;
       } else {
-        msg = `이미지 ${b.target}이(가) 없어요.`;
+        msg = `사진 ${b.target}이(가) 없어요. 사진을 더 올린 뒤 다시 눌러주세요.`;
+        pending.unshift(b);
       }
-      status(`(${semiIdx + 1}/${blocks.length}) 복사됨\n${msg}`);
-      semiIdx++;
+      $('semiMsg').textContent = msg + (pending.length ? `\n(남은 글 ${pending.length}개)` : '\n이게 마지막이에요!');
+      $('next').textContent = pending.length ? '붙여넣었어요 → 다음 블록' : '완료';
+    });
+
+    $('clear').addEventListener('click', () => {
+      input.value = '';
+      doneText = null;
+      pending = [];
+      $('semi').classList.add('hidden');
+      $('result').textContent = '';
+      refresh();
     });
 
     $('test').addEventListener('click', async () => {
@@ -366,16 +484,17 @@
         result = `✗ ${e.message}`;
       }
       logHook = null;
-      const report = `[맨 위 테스트 v0.4.1]\n${log.join('\n')}\n${result}\n` + diagnose();
+      const report = `[맨 위 테스트 v0.5]\n${log.join('\n')}\n${result}\n` + diagnose();
       await copyText(report);
-      status(report.slice(0, 400) + '\n\n결과를 복사했어요. Claude한테 붙여넣어 주세요.');
+      $('result').textContent = result + '\n(결과를 복사했어요. 문제가 있으면 Claude한테 붙여넣어 주세요.)';
     });
 
     $('diag').addEventListener('click', async () => {
-      const report = diagnose();
-      await copyText(report);
-      status('진단 결과를 복사했어요. Claude한테 붙여넣어 주세요.\n\n' + report.slice(0, 400));
+      await copyText(diagnose());
+      $('result').textContent = '진단 결과를 복사했어요. Claude한테 붙여넣어 주세요.';
     });
+
+    refresh();
   }
 
   // 에디터가 있는 프레임에서만 패널을 띄운다
