@@ -1,4 +1,4 @@
-// 블로그 붙여넣기 도우미 v0.3
+// 블로그 붙여넣기 도우미 v0.4
 // 네이버 스마트에디터 ONE 화면에 패널을 띄우고,
 // "[이미지 N]" 블록 형식의 글을 사진(이미지 컴포넌트) 순서대로 넣는다.
 //
@@ -71,19 +71,6 @@
 
   // ---------- 커서 / 붙여넣기 ----------
 
-  function placeCaret(el, atEnd) {
-    el.scrollIntoView({ block: 'center' });
-    for (const t of ['mousedown', 'mouseup', 'click']) {
-      el.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, view: window }));
-    }
-    const sel = window.getSelection();
-    const range = document.createRange();
-    range.selectNodeContents(el);
-    range.collapse(!atEnd);
-    sel.removeAllRanges();
-    sel.addRange(range);
-  }
-
   // 스마트에디터는 숨겨진 iframe으로 키 입력을 받는다.
   // activeElement가 IFRAME이면 그 안쪽의 실제 입력 요소를 찾아 내려간다.
   function inputTarget() {
@@ -127,12 +114,13 @@
     return getComponents().reduce((n, c) => n + c.textContent.length, 0);
   }
 
-  function pointerClick(el) {
+  function pointerClick(el, pos = 'center') {
     el.scrollIntoView({ block: 'center' });
     const r = el.getBoundingClientRect();
     const opts = {
       bubbles: true, cancelable: true, view: window,
-      clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0,
+      clientX: pos === 'end' ? r.right - 2 : r.left + r.width / 2,
+      clientY: r.top + r.height / 2, button: 0,
     };
     for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
       const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent;
@@ -140,131 +128,103 @@
     }
   }
 
-  // 크롬은 KeyboardEvent 생성자의 keyCode를 무시해서 직접 덮어쓴다
-  function pressEnter() {
-    const target = inputTarget();
-    const win = target.ownerDocument.defaultView;
-    for (const type of ['keydown', 'keypress', 'keyup']) {
-      const ev = new win.KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
-      Object.defineProperty(ev, 'keyCode', { get: () => 13 });
-      Object.defineProperty(ev, 'which', { get: () => 13 });
-      target.dispatchEvent(ev);
-    }
-  }
-
-  function textCompAt(comps, i) {
-    const c = comps[i];
-    return c && isTextComp(c) ? c : null;
-  }
-
-  // 이미지 N 아래(또는 맨 위)에 쓸 텍스트 줄을 찾고, 없으면 만든다
-  async function getSlot(target) {
-    const imgs = getImageComps();
-    if (imgs.length === 0) throw new Error('에디터에서 이미지를 못 찾았어요. 진단 결과를 보내주세요.');
-    const anchor = target === 0 ? imgs[0] : imgs[target - 1];
-    if (!anchor) throw new Error(`이미지 ${target}이(가) 없어요. 에디터의 이미지 묶음은 ${imgs.length}개예요.`);
-
-    const neighborIdx = () => getComponents().indexOf(anchor) + (target === 0 ? -1 : 1);
-    let comp = textCompAt(getComponents(), neighborIdx());
-
-    if (!comp) {
-      const countBefore = getComponents().length;
-      const tried = [];
-      // 성공했던 방법을 먼저 시도
-      const order = [...LINE_STRATEGIES].sort((a, b) => (b.name === lastLineStrategy) - (a.name === lastLineStrategy));
-      for (const s of order) {
-        await selectAnchor(target, anchor);
-        s.run();
-        await sleep(400);
-        comp = textCompAt(getComponents(), neighborIdx());
-        tried.push(`${s.name}:${comp ? '성공' : '실패'}`);
-        logHook?.(`줄 만들기 ${s.name} → ${comp ? '성공' : '실패'} (입력 대상 ${describe(inputTarget())})`);
-        if (comp) {
-          lastLineStrategy = s.name;
-          break;
-        }
-      }
-      if (!comp) {
-        const grew = getComponents().length > countBefore;
-        throw new Error(
-          `이미지 ${target} ${target === 0 ? '위' : '아래'}에 줄을 못 만들었어요` +
-            (grew ? ' (줄은 생겼는데 다른 위치예요)' : '') + ` [${tried.join(', ')}]`
-        );
-      }
-    }
-    const para = comp.querySelector('.se-text-paragraph') || comp.querySelector('p') || comp;
-    return { comp, para, empty: isEmptyText(comp) };
-  }
-
-  // 줄을 만들 기준 위치 선택: 맨 위면 제목 끝, 아니면 사진 선택
-  async function selectAnchor(target, anchor) {
-    if (target === 0) {
-      const title = document.querySelector('.se-documentTitle .se-text-paragraph, .se-documentTitle [contenteditable]');
-      if (title) placeCaret(title, true);
-    } else {
-      pointerClick(anchor.querySelector('img') || anchor);
-    }
-    await sleep(250);
-  }
-
-  function execInBuffer(cmd, value = null) {
-    const t = inputTarget();
-    return t.ownerDocument.execCommand(cmd, false, value);
-  }
-
-  // 사진 아래 새 줄을 만드는 방법들 (어느 게 먹히는지 에디터마다 달라서 순서대로 시도)
-  const LINE_STRATEGIES = [
-    { name: 'Enter키', run: () => pressEnter() },
-    { name: 'insertParagraph', run: () => execInBuffer('insertParagraph') },
-    { name: 'insertLineBreak', run: () => execInBuffer('insertLineBreak') },
-  ];
-  let lastLineStrategy = null;
   let logHook = null;
+  const TOP_KEY = 'blogPasteHelper.topStrategy';
 
-  // 줄을 못 만들 때: 사진을 선택한 채로 글을 바로 넣어본다
-  const DIRECT_STRATEGIES = [
-    { name: 'paste이벤트', run: (text) => pasteText(text) },
-    { name: 'insertText', run: (text) => execInBuffer('insertText', text) },
+  const normalize = (s) => s.replace(/[​\s]+/g, '');
+  const probeOf = (text) => normalize(text).slice(0, 8);
+
+  function titleParagraph() {
+    return document.querySelector('.se-documentTitle .se-text-paragraph, .se-documentTitle [contenteditable]');
+  }
+
+  function loadTopStrategy() {
+    try { return localStorage.getItem(TOP_KEY); } catch (_) { return null; }
+  }
+  function saveTopStrategy(name) {
+    try { localStorage.setItem(TOP_KEY, name); } catch (_) {}
+  }
+
+  // 사진 N을 선택한 채 붙여넣기 → 에디터가 사진 바로 아래에 새 글 줄을 만든다 (v0.3 테스트로 확인)
+  async function insertAfterImage(target, text) {
+    const imgs = getImageComps();
+    const anchor = imgs[target - 1];
+    if (!anchor) throw new Error(`이미지 ${target}이(가) 없어요. 에디터의 이미지 묶음은 ${imgs.length}개예요.`);
+    pointerClick(anchor.querySelector('img') || anchor);
+    await sleep(250);
+    pasteText(text);
+    await sleep(500);
+    const comps = getComponents();
+    const next = comps[comps.indexOf(anchor) + 1];
+    if (!(next && isTextComp(next) && normalize(next.textContent).includes(probeOf(text)))) {
+      throw new Error(`이미지 ${target} 아래에 들어갔는지 확인이 안 돼요. 화면을 확인해 주세요.`);
+    }
+    return 'paste';
+  }
+
+  // 맨 위(제목과 첫 사진 사이)에 넣는 방법들
+  const TOP_STRATEGIES = [
+    {
+      // 첫 사진 위에 이미 글 줄이 있으면 그 줄을 클릭하고 붙여넣기 (제목을 건드리지 않아 안전)
+      name: '첫사진위줄',
+      available: () => {
+        const comps = getComponents();
+        const prev = comps[comps.indexOf(getImageComps()[0]) - 1];
+        return prev && isTextComp(prev) ? prev : null;
+      },
+      run: async (text, prev) => {
+        const para = prev.querySelector('.se-text-paragraph') || prev;
+        pointerClick(para, 'end');
+        await sleep(250);
+        pasteText(isEmptyText(prev) ? text : '\n' + text);
+      },
+    },
+    {
+      // 제목 끝을 클릭하고 줄바꿈+글을 붙여넣기 (제목에 들어갈 위험이 있어 테스트로 확인 후 사용)
+      name: '제목끝',
+      available: () => titleParagraph(),
+      run: async (text, title) => {
+        pointerClick(title, 'end');
+        await sleep(250);
+        pasteText('\n' + text);
+      },
+    },
   ];
 
-  async function insertDirectAfterImage(target, text) {
-    const anchor = getImageComps()[target - 1];
-    const probe = text.replace(/\s+/g, '').slice(0, 8);
+  async function insertTop(text, { allowUnverified = false } = {}) {
+    const imgs = getImageComps();
+    if (!imgs.length) throw new Error('에디터에서 이미지를 못 찾았어요.');
+    const verified = loadTopStrategy();
     const tried = [];
-    for (const s of DIRECT_STRATEGIES) {
-      await selectAnchor(target, anchor);
-      const lenBefore = totalTextLength();
-      s.run(text);
+    for (const s of TOP_STRATEGIES) {
+      const ctx = s.available();
+      if (!ctx) continue;
+      if (s.name === '제목끝' && !allowUnverified && verified !== s.name) {
+        tried.push(`${s.name}:미확인`);
+        continue;
+      }
+      const titleBefore = titleParagraph()?.textContent || '';
+      await s.run(text, ctx);
       await sleep(500);
       const comps = getComponents();
-      const next = comps[comps.indexOf(anchor) + 1];
-      const ok = !!next && isTextComp(next) && next.textContent.replace(/\s+/g, '').includes(probe);
-      tried.push(`${s.name}:${ok ? '성공' : '실패'}`);
-      logHook?.(`바로 넣기 ${s.name} → ${ok ? '성공' : '실패'}`);
-      if (ok) return s.name;
-      // 엉뚱한 곳(사진 설명 등)에 들어갔으면 중복 입력을 막기 위해 멈춘다
-      if (totalTextLength() !== lenBefore) {
-        throw new Error(`이미지 ${target}: 글이 다른 곳에 들어갔어요 [${tried.join(', ')}]`);
+      const between = comps.slice(1, comps.indexOf(getImageComps()[0]));
+      const ok = between.some((c) => isTextComp(c) && normalize(c.textContent).includes(probeOf(text)));
+      const titleChanged = (titleParagraph()?.textContent || '') !== titleBefore;
+      tried.push(`${s.name}:${ok ? '성공' : '실패'}${titleChanged ? '(제목 바뀜!)' : ''}`);
+      logHook?.(`맨 위 ${s.name} → ${ok ? '성공' : '실패'}${titleChanged ? ' / 제목이 바뀌었어요, 제목을 확인하세요' : ''}`);
+      if (ok) {
+        saveTopStrategy(s.name);
+        return s.name;
       }
+      if (titleChanged) break;
     }
-    throw new Error(`이미지 ${target} 아래에 넣지 못했어요 [${tried.join(', ')}]`);
+    throw new Error(`맨 위에 넣지 못했어요 [${tried.join(', ') || '방법 없음'}]` +
+      (tried.some((t) => t.includes('미확인')) ? ' → [맨 위 테스트]를 먼저 눌러주세요.' : ''));
   }
 
   async function insertBlock(block) {
-    let slot;
-    try {
-      slot = await getSlot(block.target);
-    } catch (e) {
-      if (block.target === 0) throw e;
-      const how = await insertDirectAfterImage(block.target, block.text);
-      return { how: '바로 넣기/' + how, changed: true };
-    }
     const before = totalTextLength();
-    // 빈 줄이면 그 자리에, 이미 글이 있으면 그 앞에 넣는다
-    placeCaret(slot.para, slot.empty);
-    await sleep(150);
-    const how = pasteText(slot.empty ? block.text : block.text + '\n');
-    await sleep(300);
+    const how = block.target === 0 ? await insertTop(block.text) : await insertAfterImage(block.target, block.text);
     return { how, changed: totalTextLength() !== before };
   }
 
@@ -346,7 +306,7 @@
           </div>
           <div class="row">
             <button id="check">블록 확인</button>
-            <button id="test">줄 만들기 테스트</button>
+            <button id="test">맨 위 테스트</button>
             <button id="diag">진단 복사</button>
           </div>
           <div class="st" id="st">글 블록을 붙여넣고 [블록 확인]부터 눌러보세요.</div>
@@ -411,20 +371,19 @@
       const imgs = getImageComps();
       const anchor = b.target === 0 ? imgs[0] : imgs[b.target - 1];
       await copyText(b.text);
-      let ready = false;
-      try {
-        const slot = await getSlot(b.target);
-        placeCaret(slot.para, slot.empty);
-        ready = true;
-      } catch (_) {
-        if (anchor) flash(anchor);
+      let msg;
+      if (b.target === 0) {
+        const title = titleParagraph();
+        if (title) pointerClick(title, 'end');
+        msg = '제목 끝을 클릭해뒀어요. Enter를 누른 뒤 Ctrl+V 하세요.';
+      } else if (anchor) {
+        pointerClick(anchor.querySelector('img') || anchor);
+        flash(anchor);
+        msg = '주황 테두리 사진을 선택해뒀어요. 바로 Ctrl+V 하세요.';
+      } else {
+        msg = `이미지 ${b.target}이(가) 없어요.`;
       }
-      status(
-        `(${semiIdx + 1}/${blocks.length}) 복사됨\n` +
-          (ready
-            ? '커서를 놓아뒀어요. 바로 Ctrl+V 하세요.'
-            : `주황 테두리 사진을 클릭하고 Enter로 아래 줄을 만든 뒤 Ctrl+V 하세요.`)
-      );
+      status(`(${semiIdx + 1}/${blocks.length}) 복사됨\n${msg}`);
       semiIdx++;
     });
 
@@ -433,19 +392,13 @@
       logHook = (m) => log.push('  ' + m);
       let result;
       try {
-        const slot = await getSlot(1);
-        result = `✓ 이미지 1 아래 줄 확보 (빈 줄: ${slot.empty})`;
+        const how = await insertTop('맨 위 테스트', { allowUnverified: true });
+        result = `✓ 맨 위 넣기 성공 (${how}) — 이제 자동 넣기에서 이 방법을 써요`;
       } catch (e) {
         result = `✗ ${e.message}`;
-        try {
-          const how = await insertDirectAfterImage(1, '붙여넣기 테스트');
-          result += `\n✓ 바로 넣기 성공 (${how})`;
-        } catch (e2) {
-          result += `\n✗ ${e2.message}`;
-        }
       }
       logHook = null;
-      const report = `[줄 만들기 테스트 v0.3]\n${log.join('\n')}\n${result}\n` + diagnose();
+      const report = `[맨 위 테스트 v0.4]\n${log.join('\n')}\n${result}\n` + diagnose();
       await copyText(report);
       status(report.slice(0, 400) + '\n\n결과를 복사했어요. Claude한테 붙여넣어 주세요.');
     });
