@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "블로그 붙여넣기 도우미",
+  "version": "0.1.0",
+  "description": "네이버 블로그 스마트에디터에서 사진 순서대로 글 블록을 자동/반자동으로 붙여넣는 도우미",
+  "content_scripts": [
+    {
+      "matches": ["https://blog.naver.com/*"],
+      "js": ["content.js"],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ]
+}
