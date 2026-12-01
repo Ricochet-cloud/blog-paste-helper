@@ -84,15 +84,40 @@
     sel.addRange(range);
   }
 
+  // 스마트에디터는 숨겨진 iframe으로 키 입력을 받는다.
+  // activeElement가 IFRAME이면 그 안쪽의 실제 입력 요소를 찾아 내려간다.
+  function inputTarget() {
+    let el = document.activeElement || document.body;
+    while (el && el.tagName === 'IFRAME') {
+      let doc;
+      try {
+        doc = el.contentDocument;
+      } catch (_) {
+        break;
+      }
+      if (!doc) break;
+      el = doc.activeElement && doc.activeElement !== doc.body ? doc.activeElement : doc.body;
+    }
+    return el || document.body;
+  }
+
+  function describe(el) {
+    if (!el) return 'null';
+    const cls = [...(el.classList || [])].join('.');
+    const where = el.ownerDocument === document ? '' : ' (iframe 안)';
+    return `${el.tagName}${el.id ? '#' + el.id : ''}${cls ? '.' + cls : ''}${where}`;
+  }
+
   function pasteText(text) {
-    const target = document.activeElement || document.body;
-    const dt = new DataTransfer();
+    const target = inputTarget();
+    const win = target.ownerDocument.defaultView;
+    const dt = new win.DataTransfer();
     dt.setData('text/plain', text);
-    const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
+    const ev = new win.ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true });
     target.dispatchEvent(ev);
     if (!ev.defaultPrevented) {
       // 에디터가 paste 이벤트를 처리하지 않았으면 직접 입력 시도
-      document.execCommand('insertText', false, text);
+      target.ownerDocument.execCommand('insertText', false, text);
       return 'insertText';
     }
     return 'paste';
@@ -116,9 +141,11 @@
   }
 
   // 크롬은 KeyboardEvent 생성자의 keyCode를 무시해서 직접 덮어쓴다
-  function pressEnter(target) {
+  function pressEnter() {
+    const target = inputTarget();
+    const win = target.ownerDocument.defaultView;
     for (const type of ['keydown', 'keypress', 'keyup']) {
-      const ev = new KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
+      const ev = new win.KeyboardEvent(type, { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
       Object.defineProperty(ev, 'keyCode', { get: () => 13 });
       Object.defineProperty(ev, 'which', { get: () => 13 });
       target.dispatchEvent(ev);
@@ -148,13 +175,13 @@
         if (title) {
           placeCaret(title, true);
           await sleep(150);
-          pressEnter(document.activeElement || title);
+          pressEnter();
         }
       } else {
         // 사진을 선택한 뒤 Enter → 사진 아래 줄 생성 시도
         pointerClick(anchor.querySelector('img') || anchor);
         await sleep(200);
-        pressEnter(document.activeElement || anchor);
+        pressEnter();
       }
       await sleep(400);
       comp = textCompAt(getComponents(), neighborIdx());
@@ -214,7 +241,7 @@
     const lines = [
       `URL: ${location.href}`,
       `컴포넌트 수: ${comps.length}, 이미지로 인식: ${getImageComps().length}`,
-      `activeElement: ${document.activeElement?.tagName}.${[...(document.activeElement?.classList || [])].join('.')}`,
+      `activeElement: ${describe(document.activeElement)} → 입력 대상: ${describe(inputTarget())}`,
       '---',
     ];
     comps.forEach((c, i) => {
