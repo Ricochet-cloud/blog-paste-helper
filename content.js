@@ -1,4 +1,4 @@
-// 블로그 붙여넣기 도우미 v0.2
+// 블로그 붙여넣기 도우미 v0.3
 // 네이버 스마트에디터 ONE 화면에 패널을 띄우고,
 // "[이미지 N]" 블록 형식의 글을 사진(이미지 컴포넌트) 순서대로 넣는다.
 //
@@ -169,27 +169,26 @@
 
     if (!comp) {
       const countBefore = getComponents().length;
-      if (target === 0) {
-        // 제목 끝에서 Enter → 본문 첫 줄 생성 시도
-        const title = document.querySelector('.se-documentTitle .se-text-paragraph, .se-documentTitle [contenteditable]');
-        if (title) {
-          placeCaret(title, true);
-          await sleep(150);
-          pressEnter();
+      const tried = [];
+      // 성공했던 방법을 먼저 시도
+      const order = [...LINE_STRATEGIES].sort((a, b) => (b.name === lastLineStrategy) - (a.name === lastLineStrategy));
+      for (const s of order) {
+        await selectAnchor(target, anchor);
+        s.run();
+        await sleep(400);
+        comp = textCompAt(getComponents(), neighborIdx());
+        tried.push(`${s.name}:${comp ? '성공' : '실패'}`);
+        logHook?.(`줄 만들기 ${s.name} → ${comp ? '성공' : '실패'} (입력 대상 ${describe(inputTarget())})`);
+        if (comp) {
+          lastLineStrategy = s.name;
+          break;
         }
-      } else {
-        // 사진을 선택한 뒤 Enter → 사진 아래 줄 생성 시도
-        pointerClick(anchor.querySelector('img') || anchor);
-        await sleep(200);
-        pressEnter();
       }
-      await sleep(400);
-      comp = textCompAt(getComponents(), neighborIdx());
       if (!comp) {
         const grew = getComponents().length > countBefore;
         throw new Error(
           `이미지 ${target} ${target === 0 ? '위' : '아래'}에 줄을 못 만들었어요` +
-            (grew ? ' (줄은 생겼는데 다른 위치예요)' : '') + '.'
+            (grew ? ' (줄은 생겼는데 다른 위치예요)' : '') + ` [${tried.join(', ')}]`
         );
       }
     }
@@ -197,8 +196,69 @@
     return { comp, para, empty: isEmptyText(comp) };
   }
 
+  // 줄을 만들 기준 위치 선택: 맨 위면 제목 끝, 아니면 사진 선택
+  async function selectAnchor(target, anchor) {
+    if (target === 0) {
+      const title = document.querySelector('.se-documentTitle .se-text-paragraph, .se-documentTitle [contenteditable]');
+      if (title) placeCaret(title, true);
+    } else {
+      pointerClick(anchor.querySelector('img') || anchor);
+    }
+    await sleep(250);
+  }
+
+  function execInBuffer(cmd, value = null) {
+    const t = inputTarget();
+    return t.ownerDocument.execCommand(cmd, false, value);
+  }
+
+  // 사진 아래 새 줄을 만드는 방법들 (어느 게 먹히는지 에디터마다 달라서 순서대로 시도)
+  const LINE_STRATEGIES = [
+    { name: 'Enter키', run: () => pressEnter() },
+    { name: 'insertParagraph', run: () => execInBuffer('insertParagraph') },
+    { name: 'insertLineBreak', run: () => execInBuffer('insertLineBreak') },
+  ];
+  let lastLineStrategy = null;
+  let logHook = null;
+
+  // 줄을 못 만들 때: 사진을 선택한 채로 글을 바로 넣어본다
+  const DIRECT_STRATEGIES = [
+    { name: 'paste이벤트', run: (text) => pasteText(text) },
+    { name: 'insertText', run: (text) => execInBuffer('insertText', text) },
+  ];
+
+  async function insertDirectAfterImage(target, text) {
+    const anchor = getImageComps()[target - 1];
+    const probe = text.replace(/\s+/g, '').slice(0, 8);
+    const tried = [];
+    for (const s of DIRECT_STRATEGIES) {
+      await selectAnchor(target, anchor);
+      const lenBefore = totalTextLength();
+      s.run(text);
+      await sleep(500);
+      const comps = getComponents();
+      const next = comps[comps.indexOf(anchor) + 1];
+      const ok = !!next && isTextComp(next) && next.textContent.replace(/\s+/g, '').includes(probe);
+      tried.push(`${s.name}:${ok ? '성공' : '실패'}`);
+      logHook?.(`바로 넣기 ${s.name} → ${ok ? '성공' : '실패'}`);
+      if (ok) return s.name;
+      // 엉뚱한 곳(사진 설명 등)에 들어갔으면 중복 입력을 막기 위해 멈춘다
+      if (totalTextLength() !== lenBefore) {
+        throw new Error(`이미지 ${target}: 글이 다른 곳에 들어갔어요 [${tried.join(', ')}]`);
+      }
+    }
+    throw new Error(`이미지 ${target} 아래에 넣지 못했어요 [${tried.join(', ')}]`);
+  }
+
   async function insertBlock(block) {
-    const slot = await getSlot(block.target);
+    let slot;
+    try {
+      slot = await getSlot(block.target);
+    } catch (e) {
+      if (block.target === 0) throw e;
+      const how = await insertDirectAfterImage(block.target, block.text);
+      return { how: '바로 넣기/' + how, changed: true };
+    }
     const before = totalTextLength();
     // 빈 줄이면 그 자리에, 이미 글이 있으면 그 앞에 넣는다
     placeCaret(slot.para, slot.empty);
@@ -369,14 +429,23 @@
     });
 
     $('test').addEventListener('click', async () => {
+      const log = [];
+      logHook = (m) => log.push('  ' + m);
       let result;
       try {
         const slot = await getSlot(1);
         result = `✓ 이미지 1 아래 줄 확보 (빈 줄: ${slot.empty})`;
       } catch (e) {
         result = `✗ ${e.message}`;
+        try {
+          const how = await insertDirectAfterImage(1, '붙여넣기 테스트');
+          result += `\n✓ 바로 넣기 성공 (${how})`;
+        } catch (e2) {
+          result += `\n✗ ${e2.message}`;
+        }
       }
-      const report = `[줄 만들기 테스트] ${result}\n` + diagnose();
+      logHook = null;
+      const report = `[줄 만들기 테스트 v0.3]\n${log.join('\n')}\n${result}\n` + diagnose();
       await copyText(report);
       status(report.slice(0, 400) + '\n\n결과를 복사했어요. Claude한테 붙여넣어 주세요.');
     });
