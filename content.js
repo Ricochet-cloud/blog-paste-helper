@@ -1,4 +1,4 @@
-// 블로그 붙여넣기 도우미 v0.5
+// 블로그 붙여넣기 도우미 v0.6
 // 네이버 스마트에디터 ONE 화면에 패널을 띄우고,
 // "[이미지 N]" 블록 형식의 글을 사진(이미지 컴포넌트) 순서대로 넣는다.
 //
@@ -245,6 +245,186 @@
 
   // ---------- 패널 UI ----------
 
+  // ---------- 사진 모음 (옆에 모아두고 눌러서 넣기) ----------
+
+  // 에디터 입력 버퍼(iframe)에 다시 포커스를 준다. 패널을 누르면 포커스가 빠지기 때문.
+  function focusEditorInput() {
+    const ifr = document.querySelector('iframe[id^="input_buffer"]');
+    if (!ifr) return false;
+    try {
+      ifr.contentWindow.focus();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  // 사진 파일을 붙여넣기 이벤트로 에디터 커서 위치에 넣는다
+  async function pasteImageFile(file) {
+    const before = getImageComps().length;
+    focusEditorInput();
+    await sleep(100);
+    const target = inputTarget();
+    const win = target.ownerDocument.defaultView;
+    const dt = new win.DataTransfer();
+    dt.items.add(file);
+    target.dispatchEvent(new win.ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+    // 업로드에 시간이 걸려서 최대 10초 기다린다
+    for (let i = 0; i < 20; i++) {
+      await sleep(500);
+      if (getImageComps().length > before) return true;
+    }
+    return false;
+  }
+
+  // 붙여넣기 이벤트가 안 먹힐 때: 클립보드에 사진을 복사해서 사용자가 Ctrl+V
+  async function copyImageFile(file) {
+    let blob = file;
+    if (file.type !== 'image/png') {
+      const bmp = await createImageBitmap(file);
+      const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+      canvas.getContext('2d').drawImage(bmp, 0, 0);
+      blob = await canvas.convertToBlob({ type: 'image/png' });
+    }
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+  }
+
+  function buildTray() {
+    const host = document.createElement('div');
+    host.id = 'blog-paste-helper-tray';
+    host.style.cssText = 'position:fixed;right:362px;bottom:16px;z-index:2147483646;display:none;';
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = `
+      <style>
+        *{box-sizing:border-box}
+        .tray{width:150px;height:min(70vh,640px);display:flex;flex-direction:column;background:#fffdf7;
+              border:1px solid #c9b99a;border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.2);
+              font:12px/1.4 sans-serif;color:#222;overflow:hidden}
+        .hd{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;background:#5c4630;color:#fff}
+        .hd button{background:none;border:none;color:#fff;font-size:16px;cursor:pointer;padding:0 2px}
+        .bar{display:flex;gap:4px;padding:6px}
+        .bar button,.bar select{flex:1;font-size:11px;padding:4px 2px;border:1px solid #c9b99a;border-radius:6px;background:#fff;cursor:pointer}
+        .list{flex:1;overflow-y:auto;padding:6px;display:flex;flex-direction:column;gap:6px}
+        .list.over{background:#f3ead9}
+        .empty{color:#9a8f7a;text-align:center;margin-top:30px;font-size:12px}
+        .th{position:relative;border-radius:8px;overflow:hidden;cursor:pointer;border:2px solid transparent;flex:none}
+        .th:hover{border-color:#e8590c}
+        .th img{display:block;width:100%;height:96px;object-fit:cover}
+        .no{position:absolute;left:4px;top:4px;background:#5c4630;color:#fff;border-radius:10px;padding:0 7px;font-weight:bold}
+        .th.used img{opacity:.35}
+        .th.used::after{content:'✓ 넣음';position:absolute;inset:auto 0 0 0;background:#2f5d2a;color:#fff;text-align:center;font-size:11px}
+        .th.busy::after{content:'넣는 중…';position:absolute;inset:auto 0 0 0;background:#e8590c;color:#fff;text-align:center;font-size:11px}
+        .tip{padding:6px 8px;background:#f3ead9;font-size:11px;color:#5c4630;border-top:1px solid #e3d6bd;white-space:pre-wrap}
+      </style>
+      <div class="tray">
+        <div class="hd"><b>🖼 사진 모음</b><button id="close" title="닫기">×</button></div>
+        <div class="bar">
+          <button id="pick">불러오기</button>
+          <select id="sort" title="정렬"><option value="name">이름순</option><option value="time">시간순</option></select>
+        </div>
+        <div class="list" id="list"><div class="empty">사진을 여기로 끌어다 놓거나<br>[불러오기]를 누르세요</div></div>
+        <div class="tip" id="tip">에디터에서 넣을 자리를 클릭한 뒤\n사진을 누르세요</div>
+        <input type="file" id="file" accept="image/*" multiple hidden>
+      </div>`;
+    document.body.appendChild(host);
+
+    const $ = (id) => root.getElementById(id);
+    let photos = []; // { file, url, used }
+    const tip = (m) => ($('tip').textContent = m);
+
+    function sortPhotos() {
+      const by = $('sort').value;
+      photos.sort((a, b) =>
+        by === 'time'
+          ? a.file.lastModified - b.file.lastModified
+          : a.file.name.localeCompare(b.file.name, undefined, { numeric: true })
+      );
+    }
+
+    function render() {
+      const list = $('list');
+      list.innerHTML = '';
+      if (!photos.length) {
+        list.innerHTML = '<div class="empty">사진을 여기로 끌어다 놓거나<br>[불러오기]를 누르세요</div>';
+        return;
+      }
+      photos.forEach((p, i) => {
+        const el = document.createElement('div');
+        el.className = 'th' + (p.used ? ' used' : '');
+        el.title = p.file.name;
+        el.innerHTML = `<img src="${p.url}"><span class="no">${i + 1}</span>`;
+        el.addEventListener('click', () => insert(p, el, i + 1));
+        list.appendChild(el);
+      });
+    }
+
+    function addFiles(files) {
+      const imgs = [...files].filter((f) => f.type.startsWith('image/'));
+      for (const f of imgs) photos.push({ file: f, url: URL.createObjectURL(f), used: false });
+      sortPhotos();
+      render();
+      tip(`${photos.length}장 모았어요.\n에디터에서 넣을 자리를 클릭한 뒤 사진을 누르세요`);
+    }
+
+    async function insert(p, el, no) {
+      el.classList.add('busy');
+      tip(`${no}번 사진을 넣는 중…`);
+      let ok = false;
+      try {
+        ok = await pasteImageFile(p.file);
+      } catch (_) {}
+      el.classList.remove('busy');
+      if (ok) {
+        p.used = true;
+        el.classList.add('used');
+        tip(`✓ ${no}번 사진을 넣었어요`);
+        return;
+      }
+      try {
+        await copyImageFile(p.file);
+        p.used = true;
+        el.classList.add('used');
+        tip(`📋 ${no}번 사진을 복사했어요.\n넣을 자리를 클릭하고 Ctrl+V 하세요`);
+      } catch (e) {
+        tip(`✗ ${no}번 사진을 넣지 못했어요 (${e.message})`);
+      }
+    }
+
+    $('pick').addEventListener('click', () => $('file').click());
+    $('file').addEventListener('change', (e) => {
+      addFiles(e.target.files);
+      e.target.value = '';
+    });
+    $('sort').addEventListener('change', () => {
+      sortPhotos();
+      render();
+    });
+    $('close').addEventListener('click', () => (host.style.display = 'none'));
+
+    // 끌어다 놓기 (에디터가 파일을 가로채 바로 올리지 않도록 전파를 막는다)
+    const list = $('list');
+    for (const t of ['dragenter', 'dragover']) {
+      list.addEventListener(t, (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        list.classList.add('over');
+      });
+    }
+    list.addEventListener('dragleave', () => list.classList.remove('over'));
+    list.addEventListener('drop', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      list.classList.remove('over');
+      addFiles(e.dataTransfer.files);
+    });
+
+    return {
+      toggle() {
+        host.style.display = host.style.display === 'none' ? 'block' : 'none';
+      },
+    };
+  }
+
   function buildPanel() {
     const host = document.createElement('div');
     host.id = 'blog-paste-helper';
@@ -289,13 +469,14 @@
       <div class="box" id="box">
         <div class="hd">
           <b>📝 붙여넣기 도우미</b>
-          <span><button class="icon" id="helpBtn" title="사용법">?</button><button class="icon" id="minBtn" title="접기">—</button></span>
+          <span><button class="icon" id="trayBtn" title="사진 모음">🖼</button><button class="icon" id="helpBtn" title="사용법">?</button><button class="icon" id="minBtn" title="접기">—</button></span>
         </div>
         <div class="help hidden" id="help">
           <ol>
             <li>본문에서 Enter 한 번 → 둘째 줄에서 사진을 <b>전부</b> 올려요</li>
             <li>Claude가 준 초안을 아래 칸에 붙여넣어요</li>
             <li><b>글 넣기</b>를 누르면 사진마다 아래에 글이 들어가요</li>
+            <li>🖼 버튼: 사진을 옆에 모아두고 눌러서 하나씩 넣기</li>
           </ol>
         </div>
         <div class="bd">
@@ -337,6 +518,8 @@
       try { localStorage.setItem('blogPasteHelper.min', min ? '1' : ''); } catch (_) {}
     };
     $('minBtn').addEventListener('click', () => setMin(true));
+    const tray = buildTray();
+    $('trayBtn').addEventListener('click', () => tray.toggle());
     $('fab').addEventListener('click', () => setMin(false));
     $('helpBtn').addEventListener('click', () => {
       $('help').classList.toggle('hidden');
@@ -484,7 +667,7 @@
         result = `✗ ${e.message}`;
       }
       logHook = null;
-      const report = `[맨 위 테스트 v0.5]\n${log.join('\n')}\n${result}\n` + diagnose();
+      const report = `[맨 위 테스트 v0.6]\n${log.join('\n')}\n${result}\n` + diagnose();
       await copyText(report);
       $('result').textContent = result + '\n(결과를 복사했어요. 문제가 있으면 Claude한테 붙여넣어 주세요.)';
     });
