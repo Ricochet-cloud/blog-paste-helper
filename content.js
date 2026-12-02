@@ -1,4 +1,4 @@
-// 블로그 붙여넣기 도우미 v0.7
+// 블로그 붙여넣기 도우미 v0.8
 // 네이버 스마트에디터 ONE 화면에 패널을 띄우고,
 // "[이미지 N]" 블록 형식의 글을 사진(이미지 컴포넌트) 순서대로 넣는다.
 //
@@ -22,8 +22,13 @@
 
   // ---------- 에디터 탐색 ----------
 
+  // 글쓰기 화면에서만 패널을 띄운다 (글 보기 화면에도 .se-component가 있어서 구분이 필요)
   function editorReady() {
-    return !!document.querySelector('.se-content, .se-components-wrap, ' + COMPONENT_SEL);
+    const hasComponents = !!document.querySelector('.se-content, .se-components-wrap, ' + COMPONENT_SEL);
+    const isEditor =
+      /PostWriteForm|PostUpdateForm|postwrite|Redirect=Write/i.test(location.href) ||
+      !!document.querySelector('iframe[id^="input_buffer"]');
+    return hasComponents && isEditor;
   }
 
   function getComponents() {
