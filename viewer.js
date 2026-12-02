@@ -147,6 +147,11 @@
       return [`[링크] ${clean(comp.querySelector('.se-oglink-title')?.textContent) || text()}${a ? ' ' + a.href : ''}`];
     }
     if (has('se-sticker')) return ['[스티커]'];
+    if (has('se-material')) {
+      // 음악·책·영화 같은 정보 카드: 줄마다 나뉜 제목/아티스트를 한 줄로
+      const parts = (comp.textContent || '').split(/\n+/).map((x) => clean(x)).filter(Boolean);
+      return [`[음악·자료 카드] ${parts.join(' / ')}`];
+    }
     if (has('se-table')) {
       const rows = [...comp.querySelectorAll('tr')].map((tr) => [...tr.children].map((td) => clean(td.textContent)).join(' | '));
       return ['[표]', ...rows];
@@ -219,7 +224,12 @@
     while (body[body.length - 1] === '') body.pop();
 
     const info = postInfo(doc, href);
-    const tags = collectTags(container, doc);
+    let tags = collectTags(container, doc);
+    if (!tags.length) {
+      // 태그칸을 안 쓰고 본문 끝에 해시태그를 적는 경우
+      const last = [...body].reverse().find((l) => l && l !== '[구분선]');
+      if (last && /^#\S+(\s+#\S+)*$/.test(last)) tags = last.split(/\s+/);
+    }
     const head = [
       `[글] ${info.title}`,
       `[주소] ${info.url}`,
