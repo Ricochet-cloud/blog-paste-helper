@@ -1,4 +1,4 @@
-// 블로그 붙여넣기 도우미 v0.6.1
+// 블로그 붙여넣기 도우미 v0.7
 // 네이버 스마트에디터 ONE 화면에 패널을 띄우고,
 // "[이미지 N]" 블록 형식의 글을 사진(이미지 컴포넌트) 순서대로 넣는다.
 //
@@ -289,6 +289,45 @@
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
   }
 
+  // 사진 정리: 긴 변 줄이기 + 다시 저장(위치정보 등 촬영 정보 제거) + 선택형 서명
+  const PHOTO_OPTS_KEY = 'blogPasteHelper.photoOpts';
+  function loadPhotoOpts() {
+    const def = { clean: true, sign: false, signText: 'Ricochet', maxSide: 2000 };
+    try { return { ...def, ...JSON.parse(localStorage.getItem(PHOTO_OPTS_KEY) || '{}') }; } catch (_) { return def; }
+  }
+  function savePhotoOpts(o) {
+    try { localStorage.setItem(PHOTO_OPTS_KEY, JSON.stringify(o)); } catch (_) {}
+  }
+
+  async function processImage(file, opts) {
+    if (!opts.clean && !opts.sign) return file; // 아무것도 안 켜면 원본 그대로
+    const bmp = await createImageBitmap(file); // 사진 회전 정보는 반영해서 그린다
+    let w = bmp.width, h = bmp.height;
+    if (opts.clean && Math.max(w, h) > opts.maxSide) {
+      const r = opts.maxSide / Math.max(w, h);
+      w = Math.round(w * r);
+      h = Math.round(h * r);
+    }
+    const canvas = new OffscreenCanvas(w, h);
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#fff'; // 투명 PNG도 JPEG로 저장하므로 흰 배경
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(bmp, 0, 0, w, h);
+    if (opts.sign && opts.signText.trim()) {
+      const size = Math.max(14, Math.round(Math.min(w, h) * 0.035));
+      ctx.font = `bold ${size}px sans-serif`;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'bottom';
+      ctx.shadowColor = 'rgba(0,0,0,.45)';
+      ctx.shadowBlur = size * 0.25;
+      ctx.fillStyle = 'rgba(255,255,255,.85)';
+      ctx.fillText(opts.signText.trim(), w - size * 0.8, h - size * 0.6);
+    }
+    const blob = await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.92 });
+    const name = file.name.replace(/\.[^.]+$/, '') + '.jpg';
+    return new File([blob], name, { type: 'image/jpeg', lastModified: file.lastModified });
+  }
+
   // 패널의 "사진 모음" 탭 안에 사진 목록을 만든다
   function buildTray(container, onCount) {
     container.innerHTML = `
@@ -296,12 +335,32 @@
         <button data-r="pick">📂 사진 불러오기</button>
         <select data-r="sort" title="정렬"><option value="name">이름순</option><option value="time">시간순</option></select>
       </div>
+      <div class="topts">
+        <label><input type="checkbox" data-r="clean"> 크기 줄이기 · 위치정보 지우기</label>
+        <label><input type="checkbox" data-r="sign"> 서명 넣기 <input type="text" data-r="signText" maxlength="30"></label>
+      </div>
       <div class="tlist" data-r="list"></div>
       <div class="ttip" data-r="tip">에디터에서 넣을 자리를 클릭한 뒤 사진을 누르세요</div>
       <input type="file" data-r="file" accept="image/*" multiple hidden>`;
     const q = (r) => container.querySelector(`[data-r="${r}"]`);
     let photos = []; // { file, url, used }
     const tip = (m) => (q('tip').textContent = m);
+
+    const opts = loadPhotoOpts();
+    q('clean').checked = opts.clean;
+    q('sign').checked = opts.sign;
+    q('signText').value = opts.signText;
+    q('signText').disabled = !opts.sign;
+    const syncOpts = () => {
+      opts.clean = q('clean').checked;
+      opts.sign = q('sign').checked;
+      opts.signText = q('signText').value || 'Ricochet';
+      q('signText').disabled = !opts.sign;
+      savePhotoOpts(opts);
+    };
+    for (const r of ['clean', 'sign']) q(r).addEventListener('change', syncOpts);
+    q('signText').addEventListener('input', syncOpts);
+    for (const t of ['keydown', 'keyup', 'keypress', 'input']) q('signText').addEventListener(t, (e) => e.stopPropagation());
 
     function sortPhotos() {
       const by = q('sort').value;
@@ -342,8 +401,14 @@
       el.classList.add('busy');
       tip(`${no}번 사진을 넣는 중…`);
       let ok = false;
+      let file = p.file;
       try {
-        ok = await pasteImageFile(p.file);
+        file = await processImage(p.file, opts);
+      } catch (_) {
+        file = p.file; // 정리에 실패하면 원본으로
+      }
+      try {
+        ok = await pasteImageFile(file);
       } catch (_) {}
       el.classList.remove('busy');
       if (ok) {
@@ -353,7 +418,7 @@
         return;
       }
       try {
-        await copyImageFile(p.file);
+        await copyImageFile(file);
         p.used = true;
         el.classList.add('used');
         tip(`📋 ${no}번 사진을 복사했어요. 넣을 자리를 클릭하고 Ctrl+V 하세요`);
@@ -435,6 +500,10 @@
         .tbar{display:flex;gap:6px;padding:10px 12px 6px}
         .tbar button{flex:2;padding:6px;border:1px solid #5c4630;border-radius:6px;background:#fff;cursor:pointer;font-size:12px}
         .tbar select{flex:1;padding:4px;border:1px solid #c9b99a;border-radius:6px;font-size:12px}
+        .topts{display:flex;flex-direction:column;gap:3px;padding:0 12px 4px;font-size:11px;color:#5c4630}
+        .topts label{display:flex;align-items:center;gap:4px;cursor:pointer}
+        .topts input[type=text]{flex:1;min-width:0;font-size:11px;padding:1px 4px;border:1px solid #c9b99a;border-radius:4px}
+        .topts input[type=text]:disabled{background:#f1ece2;color:#aaa}
         .tlist{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:6px 12px;max-height:min(46vh,420px);min-height:120px;overflow-y:auto;align-content:start}
         .tlist.over{background:#f3ead9}
         .tempty{grid-column:1/-1;color:#9a8f7a;text-align:center;padding:30px 0;font-size:12px}
