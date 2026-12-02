@@ -493,4 +493,6 @@
 
   // 테스트용
   window.__blogPasteHelperPostToText = postToText;
+  // 글쓰기 화면(content.js)에서도 같은 변환을 쓰도록 공유 (같은 확장의 콘텐츠 스크립트끼리는 window를 같이 쓴다)
+  window.__blogPasteHelperConvert = { componentLines, paragraphText, clean };
 })();

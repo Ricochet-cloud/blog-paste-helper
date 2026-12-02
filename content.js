@@ -1,4 +1,4 @@
-// 블로그 붙여넣기 도우미 v0.9
+// 블로그 붙여넣기 도우미 v1.0
 // 네이버 스마트에디터 ONE 화면에 패널을 띄우고,
 // "[이미지 N]" 블록 형식의 글을 사진(이미지 컴포넌트) 순서대로 넣는다.
 //
@@ -57,20 +57,21 @@
   // ---------- 입력 파싱 ----------
 
   function parseBlocks(raw) {
-    const HEAD = /^\s*\[\s*(맨\s*위|이미지\s*(\d+))[^\]]*\]\s*$/;
+    const HEAD = /^\s*\[\s*(맨\s*위|이미지\s*(\d+))([^\]]*)\]\s*$/;
     const blocks = [];
     let cur = null;
     for (const line of raw.replace(/\r/g, '').split('\n')) {
       const m = line.match(HEAD);
       if (m) {
-        cur = { target: m[2] ? parseInt(m[2], 10) : 0, lines: [] };
+        // [이미지 N 덧붙이기] → 이미 쓴 글 뒤에 이어 붙이기
+        cur = { target: m[2] ? parseInt(m[2], 10) : 0, mode: /덧붙/.test(m[3] || '') ? 'append' : 'insert', lines: [] };
         blocks.push(cur);
       } else if (cur) {
         cur.lines.push(line);
       }
     }
     return blocks
-      .map((b) => ({ target: b.target, text: b.lines.join('\n').replace(/^\n+|\n+$/g, '') }))
+      .map((b) => ({ target: b.target, mode: b.mode, text: b.lines.join('\n').replace(/^\n+|\n+$/g, '') }))
       .filter((b) => b.text.length > 0);
   }
 
@@ -197,10 +198,112 @@
     );
   }
 
+  // 사진 N 다음부터 다음 사진 전까지의 글 컴포넌트들
+  function textCompsAfterImage(target) {
+    const imgs = getImageComps();
+    const anchor = imgs[target - 1];
+    if (!anchor) return null;
+    const comps = getComponents();
+    const out = [];
+    for (let i = comps.indexOf(anchor) + 1; i < comps.length; i++) {
+      if (isImageComp(comps[i])) break;
+      if (isTextComp(comps[i])) out.push(comps[i]);
+    }
+    return out;
+  }
+
+  const hasTextAfterImage = (target) => (textCompsAfterImage(target) || []).some((c) => !isEmptyText(c));
+
+  // 사진 N 아래에 이미 쓴 글의 끝에 이어 붙인다 (실험 기능)
+  async function appendAfterImage(target, text) {
+    const filled = (textCompsAfterImage(target) || []).filter((c) => !isEmptyText(c));
+    if (!filled.length) return insertAfterImage(target, text); // 쓴 글이 없으면 일반 넣기
+    const last = filled[filled.length - 1];
+    const paras = last.querySelectorAll('.se-text-paragraph');
+    const para = paras[paras.length - 1] || last;
+    pointerClick(para, 'end');
+    await sleep(250);
+    pasteText('\n' + text);
+    await sleep(500);
+    const ok = (textCompsAfterImage(target) || []).some((c) => normalize(c.textContent).includes(probeOf(text)));
+    if (!ok) throw new Error(`이미지 ${target}: 덧붙이기가 확인이 안 돼요. 화면을 확인해 주세요.`);
+    return 'append';
+  }
+
   async function insertBlock(block) {
     const before = totalTextLength();
-    const how = block.target === 0 ? await insertTop(block.text) : await insertAfterImage(block.target, block.text);
+    let how;
+    if (block.target === 0) how = await insertTop(block.text);
+    else if (block.mode === 'append') how = await appendAfterImage(block.target, block.text);
+    else if (hasTextAfterImage(block.target)) {
+      // 이미 글이 있는 사진에 또 넣으면 앞쪽에 끼어들어 중복처럼 보인다
+      const e = new Error('이미 글이 있어서 건너뛰었어요 (이어 쓰려면 [이미지 N 덧붙이기])');
+      e.skipped = true;
+      throw e;
+    } else how = await insertAfterImage(block.target, block.text);
     return { how, changed: totalTextLength() !== before };
+  }
+
+  // ---------- 작성 중인 글 → Claude용 텍스트 ----------
+
+  // 에디터 안내 문구(placeholder)를 뺀 복사본
+  function withoutPlaceholders(el) {
+    const k = el.cloneNode(true);
+    k.querySelectorAll('[class*="placeholder"]').forEach((x) => x.remove());
+    return k;
+  }
+
+  const CAPTION_PLACEHOLDER = /^사진\s*설명을\s*입력하세요\.?$/;
+
+  function draftToText() {
+    const conv = window.__blogPasteHelperConvert;
+    const clean = conv ? conv.clean : (t) => (t || '').replace(/[\u200B\u00A0]/g, ' ').trim();
+    const titleEl = document.querySelector('.se-documentTitle .se-text-paragraph');
+    const title = titleEl ? clean(withoutPlaceholders(titleEl).textContent) : '';
+
+    const blocks = [{ head: '[맨 위]', lines: [] }];
+    let n = 0;
+    for (const comp of getComponents()) {
+      if (comp.classList.contains('se-documentTitle')) continue;
+      if (isImageComp(comp)) {
+        n += 1;
+        const imgs = comp.querySelectorAll('img').length;
+        const capEl = comp.querySelector('.se-caption');
+        const cap = capEl ? clean(withoutPlaceholders(capEl).textContent) : '';
+        blocks.push({
+          head: `[이미지 ${n}${imgs > 1 ? ` — ${imgs}장 묶음` : ''}]`,
+          lines: cap && !CAPTION_PLACEHOLDER.test(cap) ? [`(사진 설명) ${cap}`] : [],
+          img: n,
+        });
+        continue;
+      }
+      const k = withoutPlaceholders(comp);
+      const lines = conv ? conv.componentLines(k, { photo: 0 }) : [clean(k.textContent)];
+      for (const l of lines) blocks[blocks.length - 1].lines.push(l);
+    }
+
+    const empty = [];
+    const body = blocks
+      .map((b) => {
+        const lines = b.lines.filter((l, i, a) => !(l === '' && (i === 0 || a[i - 1] === '')));
+        while (lines.length && lines[lines.length - 1] === '') lines.pop();
+        const hasText = lines.some((l) => l && !l.startsWith('(사진 설명)'));
+        if (!hasText && b.img) empty.push(b.img);
+        if (!lines.length && !b.img) return null; // 비어 있는 [맨 위]는 뺀다
+        return [b.head, ...(hasText ? lines : [...lines, '(아직 글 없음)'])].join('\n');
+      })
+      .filter(Boolean)
+      .join('\n\n');
+
+    return [
+      `[작성 중인 글] 제목: ${title || '(제목 없음)'}`,
+      `사진 ${n}개 묶음 · 글 없는 사진: ${empty.length ? empty.join(', ') : '없음'}`,
+      '---',
+      body,
+      '---',
+      '요청: (아직 글 없음) 사진의 블록만 [이미지 N] 형식으로 채워주세요. 이미 쓴 사진에 보충할 문장은 [이미지 N 덧붙이기] 블록으로,',
+      '고칠 문장은 블록 밖에 "사진 N: 원래 → 수정" 목록으로 주세요.',
+    ].join('\n') + '\n';
   }
 
   // ---------- 클립보드 ----------
@@ -486,6 +589,8 @@
         .check{margin:6px 0 10px;padding:6px 8px;border-radius:6px;background:#f5f1e8;font-size:12px;white-space:pre-wrap}
         .check.ok{background:#e8f3e4;color:#2f5d2a}
         .check.warn{background:#fdf0e0;color:#8a4b0f}
+        button.sub{width:100%;margin-bottom:10px;padding:7px;border:1px dashed #5c4630;border-radius:8px;background:#fff;
+                   color:#5c4630;font-size:12px;font-weight:bold;cursor:pointer}
         button.main{width:100%;padding:10px;border:none;border-radius:8px;background:#5c4630;color:#fff;
                     font-size:14px;font-weight:bold;cursor:pointer}
         button.main:disabled{background:#cfc5b4;cursor:default}
@@ -540,9 +645,11 @@
             <li>Claude가 준 초안을 아래 칸에 붙여넣어요</li>
             <li><b>글 넣기</b>를 누르면 사진마다 아래에 글이 들어가요</li>
             <li>🖼 사진 모음 탭: 사진을 모아두고 눌러서 하나씩 넣기</li>
+            <li>쓰다 만 글은 <b>작성 중인 글 Claude용 복사</b> → Claude가 빈 곳만 채워줘요 (이미 글 있는 사진은 건너뜀)</li>
           </ol>
         </div>
         <div class="bd">
+          <button class="sub" id="grab" title="지금 쓰고 있는 글을 사진 위치와 함께 복사해요">📋 작성 중인 글 Claude용 복사</button>
           <div class="step">① Claude 초안 붙여넣기</div>
           <textarea id="in" placeholder="여기를 클릭하고 Ctrl+V"></textarea>
           <div class="check" id="check">초안을 붙여넣으면 여기서 바로 확인해줘요.</div>
@@ -601,7 +708,7 @@
       if (!localStorage.getItem('blogPasteHelper.seenHelp')) $('help').classList.remove('hidden'); // 처음엔 사용법을 펼쳐서 보여줌
     } catch (_) {}
 
-    const labelOf = (b) => (b.target === 0 ? '맨 위' : `사진 ${b.target} 아래`);
+    const labelOf = (b) => (b.target === 0 ? '맨 위' : `사진 ${b.target} ${b.mode === 'append' ? '덧붙이기' : '아래'}`);
 
     // 입력과 에디터 상태를 실시간으로 확인
     function refresh() {
@@ -674,6 +781,7 @@
       btn.disabled = true;
       const lines = [];
       const failed = [];
+      let skipped = 0;
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i];
         btn.textContent = `넣는 중… (${i + 1}/${blocks.length})`;
@@ -681,8 +789,13 @@
           await insertBlock(b);
           lines.push(`✓ ${labelOf(b)}`);
         } catch (e) {
-          lines.push(`✗ ${labelOf(b)} — ${e.message}`);
-          failed.push(b);
+          if (e.skipped) {
+            lines.push(`− ${labelOf(b)} — ${e.message}`);
+            skipped++;
+          } else {
+            lines.push(`✗ ${labelOf(b)} — ${e.message}`);
+            failed.push(b);
+          }
         }
         await sleep(300);
       }
@@ -690,7 +803,9 @@
       pending = failed.sort((a, b) => a.target - b.target);
       lines.reverse();
       $('result').textContent =
-        (failed.length ? `${blocks.length - failed.length}개 넣음, ${failed.length}개 남음\n` : '🎉 전부 넣었어요! 서식 표시([인용구] 등)만 정리하고 발행하세요.\n') +
+        (failed.length
+          ? `${blocks.length - failed.length - skipped}개 넣음, ${failed.length}개 남음${skipped ? `, ${skipped}개 건너뜀` : ''}\n`
+          : `🎉 다 넣었어요!${skipped ? ` (${skipped}개는 이미 글이 있어서 건너뜀)` : ''} 서식 표시([인용구] 등)만 정리하고 발행하세요.\n`) +
         lines.join('\n');
       showSemi();
       refresh();
@@ -705,6 +820,9 @@
       if (b.target === 0) {
         if (imgs[0]) flash(imgs[0]);
         msg = `📋 [맨 위] 글을 복사했어요.\n주황 테두리 첫 사진 위 줄을 클릭하고 Ctrl+V 하세요.`;
+      } else if (imgs[b.target - 1] && b.mode === 'append') {
+        flash(imgs[b.target - 1]);
+        msg = `📋 [사진 ${b.target} 덧붙이기] 글을 복사했어요.\n주황 테두리 사진 아래 글의 끝을 클릭하고 Enter → Ctrl+V 하세요.`;
       } else if (imgs[b.target - 1]) {
         const anchor = imgs[b.target - 1];
         pointerClick(anchor.querySelector('img') || anchor);
@@ -716,6 +834,19 @@
       }
       $('semiMsg').textContent = msg + (pending.length ? `\n(남은 글 ${pending.length}개)` : '\n이게 마지막이에요!');
       $('next').textContent = pending.length ? '붙여넣었어요 → 다음 블록' : '완료';
+    });
+
+    $('grab').addEventListener('click', async () => {
+      try {
+        const text = draftToText();
+        const ok = await copyText(text);
+        const empty = (text.match(/글 없는 사진: (.+)/) || [])[1] || '';
+        $('result').textContent = ok
+          ? `📋 작성 중인 글을 복사했어요. Claude한테 붙여넣고 "보충해줘"라고 하세요.\n글 없는 사진: ${empty}`
+          : '복사하지 못했어요.';
+      } catch (e) {
+        $('result').textContent = '가져오지 못했어요: ' + e.message;
+      }
     });
 
     $('clear').addEventListener('click', () => {
