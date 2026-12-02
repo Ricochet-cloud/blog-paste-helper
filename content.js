@@ -1,4 +1,4 @@
-// 블로그 붙여넣기 도우미 v1.0
+// 블로그 붙여넣기 도우미 v1.1
 // 네이버 스마트에디터 ONE 화면에 패널을 띄우고,
 // "[이미지 N]" 블록 형식의 글을 사진(이미지 컴포넌트) 순서대로 넣는다.
 //
@@ -64,7 +64,10 @@
       const m = line.match(HEAD);
       if (m) {
         // [이미지 N 덧붙이기] → 이미 쓴 글 뒤에 이어 붙이기
-        cur = { target: m[2] ? parseInt(m[2], 10) : 0, mode: /덧붙/.test(m[3] || '') ? 'append' : 'insert', lines: [] };
+        // [이미지 N 바꾸기] → 이미 쓴 글을 통째로 바꾸기 (반자동)
+        const extra = m[3] || '';
+        const mode = /덧붙/.test(extra) ? 'append' : /바꾸|교체/.test(extra) ? 'replace' : 'insert';
+        cur = { target: m[2] ? parseInt(m[2], 10) : 0, mode, lines: [] };
         blocks.push(cur);
       } else if (cur) {
         cur.lines.push(line);
@@ -102,7 +105,13 @@
   }
 
   function pasteText(text) {
-    const target = inputTarget();
+    let target = inputTarget();
+    // 패널 버튼을 누르면 포커스가 패널(DIV#blog-paste-helper)에 남는다.
+    // 그대로 붙여넣으면 글이 에디터가 아니라 패널로 가서 사라지므로 에디터 입력 버퍼로 되돌린다.
+    if (target.ownerDocument === document) {
+      focusEditorInput();
+      target = inputTarget();
+    }
     const win = target.ownerDocument.defaultView;
     const dt = new win.DataTransfer();
     dt.setData('text/plain', text);
@@ -120,13 +129,29 @@
     return getComponents().reduce((n, c) => n + c.textContent.length, 0);
   }
 
+  // 요소 안 마지막 글자의 오른쪽 끝 좌표 (여러 줄 문단이어도 마지막 줄 끝을 누르도록)
+  function textEndPoint(el) {
+    const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    let last = null;
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if (n.textContent.replace(/[​\s]/g, '') !== '') last = n;
+    }
+    if (!last) return null;
+    const range = el.ownerDocument.createRange();
+    range.selectNodeContents(last);
+    const rects = range.getClientRects();
+    const r = rects[rects.length - 1];
+    return r ? { x: r.right - 1, y: r.top + r.height / 2 } : null;
+  }
+
   function pointerClick(el, pos = 'center') {
     el.scrollIntoView({ block: 'center' });
     const r = el.getBoundingClientRect();
+    const end = pos === 'end' ? textEndPoint(el) : null;
     const opts = {
       bubbles: true, cancelable: true, view: window,
-      clientX: pos === 'end' ? r.right - 2 : r.left + r.width / 2,
-      clientY: r.top + r.height / 2, button: 0,
+      clientX: end ? end.x : pos === 'end' ? r.right - 2 : r.left + r.width / 2,
+      clientY: end ? end.y : r.top + r.height / 2, button: 0,
     };
     for (const t of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click']) {
       const Ctor = t.startsWith('pointer') ? PointerEvent : MouseEvent;
@@ -208,6 +233,27 @@
     for (let i = comps.indexOf(anchor) + 1; i < comps.length; i++) {
       if (isImageComp(comps[i])) break;
       if (isTextComp(comps[i])) out.push(comps[i]);
+    }
+    return out;
+  }
+
+  // 바꾸기 대상: 사진 N 다음부터 다음 사진 전까지의 모든 컴포넌트 (글, 인용구, 구분선 포함)
+  // target 0이면 제목과 첫 사진 사이
+  function compsToReplace(target) {
+    const comps = getComponents();
+    const imgs = getImageComps();
+    let start;
+    if (target === 0) start = comps.findIndex((c) => !c.classList.contains('se-documentTitle'));
+    else {
+      if (!imgs[target - 1]) return null;
+      start = comps.indexOf(imgs[target - 1]) + 1;
+    }
+    const out = [];
+    for (let i = Math.max(start, 0); i < comps.length; i++) {
+      if (isImageComp(comps[i])) break;
+      if (comps[i].classList.contains('se-documentTitle')) continue;
+      if (isTextComp(comps[i]) && isEmptyText(comps[i])) continue;
+      out.push(comps[i]);
     }
     return out;
   }
@@ -325,11 +371,15 @@
     }
   }
 
-  function flash(el) {
-    const prev = el.style.outline;
-    el.style.outline = '3px solid #e8590c';
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
-    setTimeout(() => (el.style.outline = prev), 2500);
+  function flash(el, ms = 2500) {
+    const list = Array.isArray(el) ? el : [el];
+    if (!list.length) return;
+    for (const e of list) {
+      const prev = e.style.outline;
+      e.style.outline = '3px solid #e8590c';
+      setTimeout(() => (e.style.outline = prev), ms);
+    }
+    list[0].scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
 
   // ---------- 진단 ----------
@@ -340,8 +390,10 @@
       `URL: ${location.href}`,
       `컴포넌트 수: ${comps.length}, 이미지로 인식: ${getImageComps().length}`,
       `activeElement: ${describe(document.activeElement)} → 입력 대상: ${describe(inputTarget())}`,
-      '---',
     ];
+    // 패널을 눌러서 진단하면 포커스가 패널에 있으니, 에디터로 되돌렸을 때 대상도 같이 적는다
+    focusEditorInput();
+    lines.push(`에디터 포커스 후 입력 대상: ${describe(inputTarget())}`, '---');
     comps.forEach((c, i) => {
       const imgCount = c.querySelectorAll('img').length;
       const text = c.textContent.replace(/[​\s]+/g, ' ').trim().slice(0, 30);
@@ -708,7 +760,10 @@
       if (!localStorage.getItem('blogPasteHelper.seenHelp')) $('help').classList.remove('hidden'); // 처음엔 사용법을 펼쳐서 보여줌
     } catch (_) {}
 
-    const labelOf = (b) => (b.target === 0 ? '맨 위' : `사진 ${b.target} ${b.mode === 'append' ? '덧붙이기' : '아래'}`);
+    const labelOf = (b) => {
+      if (b.target === 0) return b.mode === 'replace' ? '맨 위 바꾸기' : '맨 위';
+      return `사진 ${b.target} ${b.mode === 'append' ? '덧붙이기' : b.mode === 'replace' ? '바꾸기' : '아래'}`;
+    };
 
     // 입력과 에디터 상태를 실시간으로 확인
     function refresh() {
@@ -769,7 +824,9 @@
         return;
       }
       $('semi').classList.remove('hidden');
-      $('semiMsg').textContent = `안 들어간 글 ${pending.length}개는 하나씩 넣어요. 아래 버튼을 누르면 글을 복사하고 자리를 알려줘요.`;
+      const rep = pending.filter((b) => b.mode === 'replace').length;
+      $('semiMsg').textContent =
+        `남은 글 ${pending.length}개${rep ? `(바꾸기 ${rep}개 포함)` : ''}는 하나씩 넣어요. 아래 버튼을 누르면 글을 복사하고 자리를 알려줘요.`;
       $('next').textContent = '다음 블록 준비하기';
     }
 
@@ -781,9 +838,16 @@
       btn.disabled = true;
       const lines = [];
       const failed = [];
+      const manual = [];
       let skipped = 0;
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i];
+        if (b.mode === 'replace') {
+          // 이미 있는 글을 지우는 건 자동으로 하면 위험해서 반자동으로 넘긴다
+          lines.push(`↻ ${labelOf(b)} — 아래 주황 상자에서 직접 바꾸기`);
+          manual.push(b);
+          continue;
+        }
         btn.textContent = `넣는 중… (${i + 1}/${blocks.length})`;
         try {
           await insertBlock(b);
@@ -800,11 +864,12 @@
         await sleep(300);
       }
       doneText = raw;
-      pending = failed.sort((a, b) => a.target - b.target);
+      pending = [...failed, ...manual].sort((a, b) => a.target - b.target);
       lines.reverse();
+      const autoDone = blocks.length - failed.length - skipped - manual.length;
       $('result').textContent =
-        (failed.length
-          ? `${blocks.length - failed.length - skipped}개 넣음, ${failed.length}개 남음${skipped ? `, ${skipped}개 건너뜀` : ''}\n`
+        (pending.length
+          ? `${autoDone}개 넣음, ${pending.length}개 남음${manual.length ? `(바꾸기 ${manual.length}개)` : ''}${skipped ? `, ${skipped}개 건너뜀` : ''}\n`
           : `🎉 다 넣었어요!${skipped ? ` (${skipped}개는 이미 글이 있어서 건너뜀)` : ''} 서식 표시([인용구] 등)만 정리하고 발행하세요.\n`) +
         lines.join('\n');
       showSemi();
@@ -817,13 +882,21 @@
       const imgs = getImageComps();
       await copyText(b.text);
       let msg;
-      if (b.target === 0) {
+      const old = b.mode === 'replace' ? compsToReplace(b.target) : null;
+      if (old && old.length) {
+        flash(old, 6000);
+        msg =
+          `📋 [${labelOf(b)}] 새 글을 복사했어요.\n` +
+          `주황 테두리 글을 처음부터 끝까지 드래그해서 선택하고 Ctrl+V 하세요.\n` +
+          `(인용구·구분선도 같이 선택돼요. 새 글의 [인용구] 표시로 다시 만들면 돼요)`;
+      } else if (b.target === 0) {
         if (imgs[0]) flash(imgs[0]);
         msg = `📋 [맨 위] 글을 복사했어요.\n주황 테두리 첫 사진 위 줄을 클릭하고 Ctrl+V 하세요.`;
       } else if (imgs[b.target - 1] && b.mode === 'append') {
         flash(imgs[b.target - 1]);
         msg = `📋 [사진 ${b.target} 덧붙이기] 글을 복사했어요.\n주황 테두리 사진 아래 글의 끝을 클릭하고 Enter → Ctrl+V 하세요.`;
       } else if (imgs[b.target - 1]) {
+        // 바꾸기인데 원래 글이 없으면 일반 넣기와 같다
         const anchor = imgs[b.target - 1];
         pointerClick(anchor.querySelector('img') || anchor);
         flash(anchor);
@@ -869,7 +942,7 @@
         result = `✗ ${e.message}`;
       }
       logHook = null;
-      const report = `[맨 위 테스트 v0.6]\n${log.join('\n')}\n${result}\n` + diagnose();
+      const report = `[맨 위 테스트 v1.1]\n${log.join('\n')}\n${result}\n` + diagnose();
       await copyText(report);
       $('result').textContent = result + '\n(결과를 복사했어요. 문제가 있으면 Claude한테 붙여넣어 주세요.)';
     });
