@@ -1,4 +1,4 @@
-// 블로그 붙여넣기 도우미 — 글 보기 화면: "Claude용 복사"
+// 블로그 붙여넣기 도우미 — 글 보기 화면: "Claude용 복사", "여러 글 내보내기"
 // 네이버 블로그 글(스마트에디터 ONE 뷰어)을 서식 표시가 들어간 텍스트로 바꿔 클립보드에 복사한다.
 // 인용구·빨간 글씨·사진 위치처럼 일반 복사로는 사라지는 정보를 [표시]로 남긴다.
 
@@ -19,7 +19,7 @@
     /PostWriteForm|PostUpdateForm|postwrite|Redirect=Write/i.test(location.href) ||
     !!document.querySelector('iframe[id^="input_buffer"]');
 
-  const mainContainer = () => document.querySelector('.se-main-container');
+  const mainContainer = (doc = document) => doc.querySelector('.se-main-container');
 
   const clean = (s) => (s || '').replace(/​/g, '').replace(/ /g, ' ').replace(/[ \t]+\n/g, '\n').trim();
 
@@ -119,7 +119,7 @@
   function componentLines(comp, state) {
     const cls = [...comp.classList];
     const has = (name) => cls.includes(name);
-    const text = () => clean(comp.innerText);
+    const text = () => clean((comp.innerText ?? comp.textContent));
 
     if (has('se-text')) {
       const paras = [...comp.querySelectorAll('.se-text-paragraph')];
@@ -128,15 +128,15 @@
     }
     if (has('se-quotation')) {
       const q = comp.querySelector('.se-quote');
-      const quote = q ? [...q.querySelectorAll('.se-text-paragraph')].map(paragraphText).filter(Boolean).join('\n') || clean(q.innerText) : text();
-      const cite = clean(comp.querySelector('.se-cite')?.innerText);
+      const quote = q ? [...q.querySelectorAll('.se-text-paragraph')].map(paragraphText).filter(Boolean).join('\n') || clean((q.innerText ?? q.textContent)) : text();
+      const cite = clean(comp.querySelector('.se-cite')?.textContent);
       return [`[인용구-${quoteStyle(comp)}] ${quote}${cite ? ` / ${cite}` : ''}`];
     }
     if (cls.some((c) => /^se-(image|imageGroup|imageStrip|imageSlide|slide|gallery)$/.test(c))) {
       const imgs = comp.querySelectorAll('img').length || 1;
       state.photo += 1;
       const kind = has('se-imageStrip') ? '콜라주' : has('se-imageGroup') || has('se-imageSlide') || has('se-slide') ? '슬라이드' : '';
-      const caption = clean(comp.querySelector('.se-caption')?.innerText);
+      const caption = clean(comp.querySelector('.se-caption')?.textContent);
       const head = `[사진 ${state.photo}${imgs > 1 ? ` — ${imgs}장${kind ? ' ' + kind : ' 묶음'}` : ''}]`;
       return caption ? [head, `(사진 설명) ${caption}`] : [head];
     }
@@ -144,11 +144,11 @@
     if (has('se-sectionTitle')) return [`[소제목] ${text()}`];
     if (has('se-oglink')) {
       const a = comp.querySelector('a[href]');
-      return [`[링크] ${clean(comp.querySelector('.se-oglink-title')?.innerText) || text()}${a ? ' ' + a.href : ''}`];
+      return [`[링크] ${clean(comp.querySelector('.se-oglink-title')?.textContent) || text()}${a ? ' ' + a.href : ''}`];
     }
     if (has('se-sticker')) return ['[스티커]'];
     if (has('se-table')) {
-      const rows = [...comp.querySelectorAll('tr')].map((tr) => [...tr.children].map((td) => clean(td.innerText)).join(' | '));
+      const rows = [...comp.querySelectorAll('tr')].map((tr) => [...tr.children].map((td) => clean(td.textContent)).join(' | '));
       return ['[표]', ...rows];
     }
     if (has('se-video') || has('se-oembed')) return ['[동영상]'];
@@ -161,22 +161,38 @@
 
   // ---------- 글 전체 ----------
 
-  function postInfo() {
-    const params = new URLSearchParams(location.search);
-    const blogId = params.get('blogId') || location.pathname.split('/')[1] || '';
-    const logNo = params.get('logNo') || location.pathname.split('/')[2] || '';
+  // 지금 보고 있는 글의 블로그 ID / 글 번호 / 카테고리 번호
+  function currentIds(doc = document, href = location.href) {
+    const u = new URL(href);
+    const params = u.searchParams;
+    const path = u.pathname.split('/').filter(Boolean);
+    const blogId = params.get('blogId') || (path[0] && !/\.naver$/.test(path[0]) ? path[0] : '') || '';
+    const logNo = params.get('logNo') || (path[1] && /^\d+$/.test(path[1]) ? path[1] : '') || '';
+    let categoryNo = null;
+    for (const a of doc.querySelectorAll('.blog2_series a[href], a[href*="categoryNo="]')) {
+      const m = a.getAttribute('href').match(/categoryNo=(\d+)/);
+      if (m && m[1] !== '0') {
+        categoryNo = m[1];
+        break;
+      }
+    }
+    return { blogId, logNo, categoryNo };
+  }
+
+  function postInfo(doc = document, href = location.href) {
+    const { blogId, logNo } = currentIds(doc, href);
     const title =
-      clean(document.querySelector('.se-title-text, .se-documentTitle .se-text-paragraph, .pcol1 .htitle')?.innerText) ||
-      clean(document.title.replace(/\s*:\s*네이버\s*블로그.*$/, ''));
-    const date = clean(document.querySelector('.se_publishDate, .blog2_container .se_publishDate, .date')?.innerText);
-    const category = clean(document.querySelector('.blog2_series a, .blog2_series, .cate a')?.innerText);
-    const url = blogId && /^\d+$/.test(logNo) ? `https://blog.naver.com/${blogId}/${logNo}` : location.href;
+      clean(doc.querySelector('.se-title-text, .se-documentTitle .se-text-paragraph, .pcol1 .htitle')?.textContent) ||
+      clean((doc.title || '').replace(/\s*:\s*네이버\s*블로그.*$/, ''));
+    const date = clean(doc.querySelector('.se_publishDate, .blog2_container .se_publishDate, .date')?.textContent);
+    const category = clean(doc.querySelector('.blog2_series a, .blog2_series, .cate a')?.textContent);
+    const url = blogId && /^\d+$/.test(logNo) ? `https://blog.naver.com/${blogId}/${logNo}` : href;
     return { title, date, category, url };
   }
 
-  function collectTags(container) {
+  function collectTags(container, doc = document) {
     const seen = new Set();
-    for (const a of document.querySelectorAll('a, span')) {
+    for (const a of doc.querySelectorAll('a, span')) {
       if (container.contains(a)) continue;
       const t = clean(a.textContent);
       if (/^#[^\s#]{1,40}$/.test(t)) seen.add(t);
@@ -184,8 +200,8 @@
     return [...seen];
   }
 
-  function postToText() {
-    const container = mainContainer();
+  function postToText(doc = document, href = location.href) {
+    const container = mainContainer(doc);
     if (!container) throw new Error('글 본문을 찾지 못했어요.');
     let comps = [...container.querySelectorAll(':scope > .se-component')];
     if (!comps.length) comps = [...container.querySelectorAll('.se-component')].filter((c) => !c.parentElement.closest('.se-component'));
@@ -202,8 +218,8 @@
     while (body[0] === '') body.shift();
     while (body[body.length - 1] === '') body.pop();
 
-    const info = postInfo();
-    const tags = collectTags(container);
+    const info = postInfo(doc, href);
+    const tags = collectTags(container, doc);
     const head = [
       `[글] ${info.title}`,
       `[주소] ${info.url}`,
@@ -212,6 +228,121 @@
       `[사진 수] ${state.photo}`,
     ].filter(Boolean);
     return [...head, '---', ...body, '---', tags.length ? `[태그] ${tags.join(' ')}` : '[태그] (없음)'].join('\n') + '\n';
+  }
+
+  // ---------- 여러 글 내보내기 ----------
+
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  // 네이버 글 목록 응답은 JSON 비슷하지만 \' 같은 잘못된 이스케이프가 섞여 있을 수 있다
+  function parseLooseJson(text) {
+    try {
+      return JSON.parse(text);
+    } catch (_) {
+      return JSON.parse(text.replace(/\\'/g, "'"));
+    }
+  }
+
+  const decodeTitle = (t) => {
+    try {
+      return decodeURIComponent(String(t || '').replace(/\+/g, ' '));
+    } catch (_) {
+      return String(t || '');
+    }
+  };
+
+  // 글 목록 (최신순). limit 개수만큼 페이지를 넘기며 모은다
+  async function listPosts(blogId, categoryNo, limit, signal) {
+    const per = 30;
+    const posts = [];
+    for (let page = 1; posts.length < limit; page++) {
+      const url =
+        `${location.origin}/PostTitleListAsync.naver?blogId=${encodeURIComponent(blogId)}` +
+        `&viewdate=&currentPage=${page}&categoryNo=${categoryNo || 0}&parentCategoryNo=&countPerPage=${per}`;
+      const res = await fetch(url, { credentials: 'include', signal });
+      if (!res.ok) throw new Error(`글 목록을 못 불러왔어요 (HTTP ${res.status})`);
+      const raw = await res.text();
+      let data;
+      try {
+        data = parseLooseJson(raw);
+      } catch (_) {
+        throw new Error('글 목록 형식이 예상과 달라요: ' + raw.slice(0, 120));
+      }
+      const list = Array.isArray(data.postList) ? data.postList : [];
+      for (const p of list) {
+        if (!p.logNo) continue;
+        posts.push({ logNo: String(p.logNo), title: decodeTitle(p.title) });
+      }
+      const total = Number(data.totalCount) || 0;
+      if (list.length < per || (total && posts.length >= total)) break;
+      await sleep(300);
+    }
+    return posts.slice(0, limit);
+  }
+
+  async function fetchPostText(blogId, logNo, signal) {
+    const url =
+      `${location.origin}/PostView.naver?blogId=${encodeURIComponent(blogId)}&logNo=${encodeURIComponent(logNo)}` +
+      `&redirect=Dlog&widgetTypeCall=true&directAccess=false`;
+    const res = await fetch(url, { credentials: 'include', signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const html = await res.text();
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    return postToText(doc, `https://blog.naver.com/${blogId}/${logNo}`);
+  }
+
+  function todayStr() {
+    const d = new Date();
+    const p = (n) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  }
+
+  function downloadText(text, filename) {
+    const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+
+  // opts: { limit, sameCategory }, onProgress(msg)
+  async function exportPosts(opts, onProgress, signal) {
+    const { blogId, categoryNo } = currentIds();
+    if (!blogId) throw new Error('블로그 ID를 찾지 못했어요.');
+    const cat = opts.sameCategory ? categoryNo : null;
+    const catName = opts.sameCategory ? postInfo().category || `카테고리 ${categoryNo}` : '전체';
+
+    onProgress('글 목록을 불러오는 중…');
+    const posts = await listPosts(blogId, cat, opts.limit, signal);
+    if (!posts.length) throw new Error('불러올 글이 없어요.');
+
+    const parts = [];
+    const failed = [];
+    for (let i = 0; i < posts.length; i++) {
+      if (signal.aborted) throw new DOMException('취소', 'AbortError');
+      onProgress(`글 불러오는 중… ${i + 1}/${posts.length}\n${posts[i].title}`);
+      try {
+        parts.push(await fetchPostText(blogId, posts[i].logNo, signal));
+      } catch (e) {
+        if (e.name === 'AbortError') throw e;
+        failed.push(posts[i]);
+        parts.push(`[글] ${posts[i].title}\n[주소] https://blog.naver.com/${blogId}/${posts[i].logNo}\n[가져오기 실패] ${e.message}\n`);
+      }
+      await sleep(400); // 네이버에 부담 주지 않게 천천히
+    }
+
+    const head =
+      `# Viva la Vida 글 모음\n` +
+      `내보낸 날: ${todayStr()} · 범위: ${catName} 최근 ${posts.length}개` +
+      (failed.length ? ` · 실패 ${failed.length}개` : '') +
+      `\n글 사이 구분: =====\n\n`;
+    const text = head + parts.join('\n=====\n\n');
+    const safeCat = catName.replace(/[\\/:*?"<>|\s]+/g, '-');
+    downloadText(text, `viva-la-vida_${safeCat}_${posts.length}개_${todayStr()}.md`);
+    return { count: posts.length, failed: failed.length, chars: text.length };
   }
 
   // ---------- 클립보드 / 버튼 ----------
@@ -238,35 +369,103 @@
     host.id = 'blog-paste-helper-viewer';
     host.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483647;';
     const root = host.attachShadow({ mode: 'open' });
+    const { categoryNo } = currentIds();
+    const catName = postInfo().category;
     root.innerHTML = `
       <style>
-        button{padding:10px 14px;background:#5c4630;color:#fff;border:none;border-radius:22px;cursor:pointer;
-               box-shadow:0 4px 12px rgba(0,0,0,.25);font:bold 13px sans-serif}
-        button:hover{background:#4a3826}
-        .toast{position:absolute;right:0;bottom:48px;white-space:nowrap;background:#2f5d2a;color:#fff;
-               padding:6px 10px;border-radius:8px;font:12px sans-serif;display:none}
+        *{box-sizing:border-box;font-family:sans-serif}
+        .wrap{display:flex;flex-direction:column;align-items:flex-end;gap:8px}
+        .pill{padding:10px 14px;background:#5c4630;color:#fff;border:none;border-radius:22px;cursor:pointer;
+              box-shadow:0 4px 12px rgba(0,0,0,.25);font-weight:bold;font-size:13px}
+        .pill.sub{background:#fffdf7;color:#5c4630;border:1px solid #5c4630}
+        .pill:hover{filter:brightness(.95)}
+        .toast{background:#2f5d2a;color:#fff;padding:6px 10px;border-radius:8px;font-size:12px;display:none;white-space:pre-wrap;max-width:280px}
         .toast.err{background:#a33}
+        .box{width:270px;background:#fffdf7;border:1px solid #c9b99a;border-radius:12px;box-shadow:0 6px 20px rgba(0,0,0,.2);
+             padding:12px;font-size:13px;color:#222;display:none}
+        .box h4{margin:0 0 8px;color:#5c4630;font-size:14px}
+        .row{margin:6px 0}
+        .row label{display:block;margin:3px 0;cursor:pointer}
+        select{width:100%;padding:5px;border:1px solid #c9b99a;border-radius:6px}
+        .go{width:100%;margin-top:8px;padding:9px;border:none;border-radius:8px;background:#5c4630;color:#fff;font-weight:bold;cursor:pointer}
+        .go:disabled{background:#cfc5b4;cursor:default}
+        .prog{margin-top:8px;font-size:12px;white-space:pre-wrap;color:#5c4630}
+        .hint{font-size:11px;color:#8a7b62;margin-top:6px}
       </style>
-      <div class="toast" id="toast"></div>
-      <button id="copy" title="인용구·글자색·사진 위치를 표시해서 복사해요">📋 Claude용 복사</button>`;
+      <div class="wrap">
+        <div class="toast" id="toast"></div>
+        <div class="box" id="box">
+          <h4>📚 여러 글 내보내기</h4>
+          <div class="row">
+            <select id="limit">
+              <option value="10">최근 10개</option>
+              <option value="20" selected>최근 20개</option>
+              <option value="50">최근 50개</option>
+              <option value="100">최근 100개</option>
+              <option value="300">전체 (최대 300개)</option>
+            </select>
+          </div>
+          <div class="row">
+            <label><input type="radio" name="cat" value="all" checked> 전체 카테고리</label>
+            <label><input type="radio" name="cat" value="same" ${categoryNo ? '' : 'disabled'}> 이 글과 같은 카테고리${catName ? ` (${catName})` : ''}</label>
+          </div>
+          <button class="go" id="go">.md 파일로 내보내기</button>
+          <div class="prog" id="prog"></div>
+          <div class="hint">글 하나에 0.5초 정도 걸려요. 받은 파일을 Claude 프로젝트에 넣어두면 매번 붙여넣지 않아도 돼요.</div>
+        </div>
+        <button class="pill sub" id="bulk">📚 여러 글 내보내기</button>
+        <button class="pill" id="copy" title="인용구·글자색·사진 위치를 표시해서 복사해요">📋 Claude용 복사</button>
+      </div>`;
     document.body.appendChild(host);
+    const $ = (id) => root.getElementById(id);
 
     const toast = (msg, err) => {
-      const t = root.getElementById('toast');
+      const t = $('toast');
       t.textContent = msg;
       t.className = 'toast' + (err ? ' err' : '');
       t.style.display = 'block';
       clearTimeout(toast.timer);
-      toast.timer = setTimeout(() => (t.style.display = 'none'), 2500);
+      toast.timer = setTimeout(() => (t.style.display = 'none'), 3000);
     };
 
-    root.getElementById('copy').addEventListener('click', async () => {
+    $('copy').addEventListener('click', async () => {
       try {
         const text = postToText();
         const ok = await copyText(text);
         toast(ok ? `복사했어요 (${text.length.toLocaleString()}자). Claude한테 붙여넣어 주세요` : '복사하지 못했어요', !ok);
       } catch (e) {
         toast(e.message, true);
+      }
+    });
+
+    let controller = null;
+    $('bulk').addEventListener('click', () => {
+      const box = $('box');
+      box.style.display = box.style.display === 'block' ? 'none' : 'block';
+    });
+
+    $('go').addEventListener('click', async () => {
+      if (controller) {
+        controller.abort(); // 진행 중이면 취소
+        return;
+      }
+      controller = new AbortController();
+      const go = $('go');
+      go.textContent = '취소';
+      const opts = {
+        limit: Number($('limit').value),
+        sameCategory: root.querySelector('input[name=cat]:checked').value === 'same',
+      };
+      try {
+        const r = await exportPosts(opts, (m) => ($('prog').textContent = m), controller.signal);
+        $('prog').textContent = `✓ ${r.count}개 내보냈어요 (${r.chars.toLocaleString()}자)` +
+          (r.failed ? `\n⚠ ${r.failed}개는 못 가져왔어요 (파일 안에 [가져오기 실패]로 표시)` : '') +
+          '\n다운로드 폴더를 확인하세요.';
+      } catch (e) {
+        $('prog').textContent = e.name === 'AbortError' ? '취소했어요.' : `✗ ${e.message}`;
+      } finally {
+        controller = null;
+        go.textContent = '.md 파일로 내보내기';
       }
     });
   }
